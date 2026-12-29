@@ -455,8 +455,20 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	return result, nil
 }
 
-// GetEmail retrieves an email with decryption handling
+// GetEmail retrieves an email with decryption handling. Opening received
+// mail marks it read, and that is saved: the list and the unread badge read
+// read_at from the database, not from this response.
 func (s *Service) GetEmail(ctx context.Context, userNpub, emailID string) (*GetEmailResult, error) {
+	return s.getEmail(ctx, userNpub, emailID, true)
+}
+
+// PeekEmail is GetEmail without marking the message read. The Inbox uses it
+// to open protected subjects of messages the user has not opened.
+func (s *Service) PeekEmail(ctx context.Context, userNpub, emailID string) (*GetEmailResult, error) {
+	return s.getEmail(ctx, userNpub, emailID, false)
+}
+
+func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRead bool) (*GetEmailResult, error) {
 	// Validate user
 	_, err := s.identitySvc.ValidateSender(ctx, userNpub)
 	if err != nil {
@@ -588,14 +600,15 @@ func (s *Service) GetEmail(ctx context.Context, userNpub, emailID string) (*GetE
 		}
 	}
 
-	// Mark as read if incoming
-	if email.Direction == "received" && email.ReadAt == nil {
-		now := time.Now()
-		email.ReadAt = &now
-		if err := s.db.UpdateEmail(ctx, email); err != nil {
+	// Mark as read if incoming. MarkEmailAsRead writes read_at; UpdateEmail
+	// does not, which is how opening mail once failed to stick.
+	if markRead && email.Direction == "received" && email.ReadAt == nil {
+		if err := s.db.MarkEmailAsRead(ctx, email.ID); err != nil {
 			s.logger.Warn("Failed to mark email as read", zap.Error(err))
+		} else {
+			now := time.Now()
+			result.ReadAt = &now
 		}
-		result.ReadAt = &now
 	}
 
 	return result, nil
