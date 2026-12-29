@@ -13,7 +13,6 @@ import {
   buildReferencesChain,
   buildClientModeSend,
   resolveClientRecipients,
-  RecipientKeyError,
   isEncryptionRefusal,
 } from '../lib/email-compose'
 import type { EncryptionMode } from '../lib/nostr'

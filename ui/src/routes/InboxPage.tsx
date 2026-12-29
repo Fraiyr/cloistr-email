@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { emailAPI, threadAPI, type Email, type ThreadSummary } from '../lib/api'
+import { emailAPI, threadAPI, type Email, type EmailListResponse, type ThreadListResponse, type ThreadSummary } from '../lib/api'
 import { parseSearchQuery, hasOperators } from '../lib/search-operators'
 import { loadFilterRules, applyFilterRules } from '../lib/filters'
 import { ENCRYPTED_SUBJECT_PLACEHOLDER, parseProtectedHeaders, cacheProtectedSubject, cachedProtectedSubject } from '../lib/protected-headers'
@@ -72,7 +72,13 @@ export default function InboxPage() {
 
   const { data: response, isLoading, error } = useQuery({
     queryKey: ['emails', folder, page, search, labelFilter],
-    queryFn: () => (isThreadMode ? threadAPI.list(params) : emailAPI.list(params)),
+    // Inbox and every other folder return different response shapes
+    // (ThreadListResponse vs EmailListResponse); the union is resolved below
+    // via the isThreadMode casts on rawEmails/threads.
+    queryFn: () =>
+      (isThreadMode ? threadAPI.list(params) : emailAPI.list(params)) as unknown as Promise<{
+        data: EmailListResponse | ThreadListResponse
+      }>,
   })
 
   const rawEmails = (!isThreadMode && (response?.data as { emails?: Email[] } | undefined)?.emails) || []
