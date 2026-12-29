@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -120,7 +121,7 @@ func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []
 func (p *InboundProcessor) ValidateRecipient(ctx context.Context, address string) error {
 	pubkey, err := p.resolveRecipientPubkey(ctx, address)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", transport.ErrRecipientLookup, err)
 	}
 	if pubkey == "" {
 		return fmt.Errorf("no such recipient: %s", address)
@@ -316,9 +317,14 @@ func (p *InboundProcessor) parseMessage(data []byte) (*ParsedMessage, error) {
 	// Parse body
 	if err := p.parseBody(msg, parsed); err != nil {
 		p.logger.Warn("Failed to parse message body", zap.Error(err))
-		// Try to use body as-is
-		body, _ := io.ReadAll(msg.Body)
-		parsed.Body = string(body)
+		// A damaged message (cut off, or without its closing boundary) keeps the
+		// parts read so far. With nothing readable, show the raw body.
+		if parsed.Body == "" && parsed.HTMLBody == "" && len(parsed.Attachments) == 0 {
+			if again, err := mail.ReadMessage(bytes.NewReader(data)); err == nil {
+				body, _ := io.ReadAll(again.Body)
+				parsed.Body = string(body)
+			}
+		}
 	}
 
 	parsed.markClientEncrypted()
@@ -341,7 +347,7 @@ func (p *InboundProcessor) parseBody(msg *mail.Message, parsed *ParsedMessage) e
 	}
 
 	if strings.HasPrefix(mediaType, "multipart/") {
-		return p.parseMultipart(msg.Body, params["boundary"], parsed)
+		return p.parseMultipart(msg.Body, mediaType, params["boundary"], parsed)
 	}
 
 	// Simple message. Decoded like a multipart part: a single-part body is
@@ -352,7 +358,21 @@ func (p *InboundProcessor) parseBody(msg *mail.Message, parsed *ParsedMessage) e
 	if err != nil {
 		return err
 	}
-	body := decodeCharset(decodeTransferEncoding(raw, msg.Header.Get("Content-Transfer-Encoding")), params["charset"])
+	decoded := decodeTransferEncoding(raw, msg.Header.Get("Content-Transfer-Encoding"))
+	if !strings.HasPrefix(mediaType, "text/") && !parsed.IsEncrypted {
+		// The whole message is one file, as scanners and fax gateways send.
+		_, dispParams, _ := mime.ParseMediaType(msg.Header.Get("Content-Disposition"))
+		name := dispParams["filename"]
+		if name == "" {
+			name = params["name"]
+		}
+		if name == "" {
+			name = defaultAttachmentName(mediaType, 1)
+		}
+		parsed.Attachments = append(parsed.Attachments, ParsedAttachment{Filename: name, ContentType: mediaType, Data: decoded})
+		return nil
+	}
+	body := decodeCharset(decoded, params["charset"])
 
 	if strings.HasPrefix(mediaType, "text/html") {
 		parsed.HTMLBody = string(body)
@@ -364,7 +384,7 @@ func (p *InboundProcessor) parseBody(msg *mail.Message, parsed *ParsedMessage) e
 }
 
 // parseMultipart parses a multipart message
-func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parsed *ParsedMessage) error {
+func (p *InboundProcessor) parseMultipart(body io.Reader, multipartType, boundary string, parsed *ParsedMessage) error {
 	mr := multipart.NewReader(body, boundary)
 
 	for {
@@ -377,11 +397,14 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 		}
 
 		contentType := part.Header.Get("Content-Type")
+		if contentType == "" {
+			contentType = "text/plain" // RFC 2046 5.1
+		}
 		mediaType, params, _ := mime.ParseMediaType(contentType)
 
 		if strings.HasPrefix(mediaType, "multipart/") {
 			// Nested multipart
-			if err := p.parseMultipart(part, params["boundary"], parsed); err != nil {
+			if err := p.parseMultipart(part, mediaType, params["boundary"], parsed); err != nil {
 				p.logger.Warn("Failed to parse nested multipart", zap.Error(err))
 			}
 			continue
@@ -389,7 +412,11 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 
 		raw, err := io.ReadAll(part)
 		if err != nil {
-			continue
+			// The message was cut off inside this part: keep what arrived.
+			p.logger.Warn("Message part is incomplete", zap.Int("bytes", len(raw)), zap.Error(err))
+			if len(raw) == 0 {
+				continue
+			}
 		}
 
 		// Decode Content-Transfer-Encoding. This was previously skipped, so
@@ -413,12 +440,9 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 
 		if !isAttachment {
 			text := string(decodeCharset(data, params["charset"]))
-			if strings.HasPrefix(mediaType, "text/plain") && parsed.Body == "" {
-				parsed.Body = text
-			} else if strings.HasPrefix(mediaType, "text/html") && parsed.HTMLBody == "" {
-				parsed.HTMLBody = text
+			if parsed.addText(mediaType, multipartType, text) {
+				continue
 			}
-			continue
 		}
 
 		if filename == "" {
@@ -437,6 +461,37 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 	}
 
 	return nil
+}
+
+// addText adds an inline text part to the message, and reports whether it did.
+//
+// In multipart/alternative the parts are versions of one text, so one of each
+// kind is enough. Anywhere else each part is text of its own (a mailing list's
+// footer, writing after an attachment) and is added to what came before.
+// Encrypted text cannot be added to without breaking it: a further part is left
+// for the caller to keep as an attachment.
+func (m *ParsedMessage) addText(mediaType, multipartType, text string) bool {
+	isHTML := strings.HasPrefix(mediaType, "text/html")
+	have := &m.Body
+	if isHTML {
+		have = &m.HTMLBody
+	}
+	switch {
+	case *have == "":
+		*have = text
+	case multipartType == "multipart/alternative" || strings.TrimSpace(text) == "":
+	case m.IsEncrypted:
+		return false
+	case isHTML:
+		m.HTMLBody += "<hr>" + text
+	default:
+		m.Body += "\n\n" + text
+		if m.HTMLBody != "" {
+			// The formatted view must not hide it.
+			m.HTMLBody += `<hr><div style="white-space:pre-wrap">` + html.EscapeString(text) + "</div>"
+		}
+	}
+	return true
 }
 
 // decodeCharset converts a decoded text body to UTF-8 from the charset the
@@ -558,8 +613,8 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 	}
 
 	if parsed.HTMLBody != "" {
-		html := storableText(parsed.HTMLBody)
-		email.HTMLBody = &html
+		htmlBody := storableText(parsed.HTMLBody)
+		email.HTMLBody = &htmlBody
 	}
 
 	if len(parsed.CC) > 0 {
