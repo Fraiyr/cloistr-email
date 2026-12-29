@@ -289,6 +289,14 @@ export default function EmailPage() {
                   {Array.isArray(email.to) ? email.to.join(', ') : email.to}
                 </span>
               </div>
+              {(Array.isArray(email.cc) ? email.cc.length > 0 : !!email.cc) && (
+                <div>
+                  <span className="text-cloistr-text-muted">Cc:</span>{' '}
+                  <span className="font-medium break-all">
+                    {Array.isArray(email.cc) ? email.cc.join(', ') : email.cc}
+                  </span>
+                </div>
+              )}
               {email.read_at && (
                 <div>
                   <span className="text-cloistr-text-muted">Read:</span>{' '}
