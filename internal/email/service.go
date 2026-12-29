@@ -124,6 +124,17 @@ func (s *Service) WithQueue(q *transport.OutboundQueue) *Service {
 	return s
 }
 
+// DB returns the underlying storage.PostgreSQL so thread-specific callers (the
+// API thread handlers) can call thread-only methods directly.
+func (s *Service) DB() *storage.PostgreSQL { return s.db }
+
+// ResolveMailboxPubkey returns the mailbox pubkey for a user npub. In this
+// service the mailbox pubkey IS the user's npub; this method is provided as an
+// explicit API boundary so callers never hard-code that assumption.
+func (s *Service) ResolveMailboxPubkey(_ context.Context, userNpub string) (string, error) {
+	return userNpub, nil
+}
+
 // HoldSender parks a sender's undelivered mail (suspend-ladder hold rung).
 func (s *Service) HoldSender(ctx context.Context, pubkey string) (int64, error) {
 	if s.queue == nil {

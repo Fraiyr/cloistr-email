@@ -225,6 +225,12 @@ type Email struct {
 	InReplyTo  *string // RFC 2822 In-Reply-To header value
 	References *string // RFC 2822 References header (space-separated)
 
+	// Conversation threading (migration 015)
+	ThreadID      *string  // opaque server-assigned UUID; COALESCE(thread_id, id) on read
+	MessageIDNorm string   // normalised Message-ID; computed on insert
+	RefIDsNorm    []string // normalised In-Reply-To + References ids; computed on insert
+	SenderCheck   *string  // "nostr"|"domain"|"failed"|"none"; nil = stored before migration 015
+
 	// Nostr signature verification (RFC-002)
 	NostrVerified          bool
 	NostrVerificationError *string
@@ -477,28 +483,85 @@ func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {
 		}
 	}
 
+	// Compute normalised threading fields before entering the transaction.
+	email.MessageIDNorm = normMessageID(func() string {
+		if email.MessageID != nil {
+			return *email.MessageID
+		}
+		return ""
+	}())
+	email.RefIDsNorm = collectRefIDsNorm(email.InReplyTo, email.References)
+
+	// Open a transaction so the advisory lock, INSERT and thread assignment are
+	// atomic. Two replicas storing messages into the same mailbox at the same
+	// instant will queue at the advisory lock and thread one after the other.
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin create-email transaction: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	// Per-mailbox advisory lock: serialises threading decisions within one
+	// mailbox across all replicas. hashtext returns int4; cast to bigint.
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`,
+		email.MailboxPubkey,
+	); err != nil {
+		return fmt.Errorf("failed to acquire mailbox threading lock: %w", err)
+	}
+
 	query := `
 		INSERT INTO emails (
 			id, mailbox_pubkey, message_id, from_address, to_address, cc, bcc,
 			subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
 			sender_npub, recipient_npub, direction, status, folder, labels,
-			in_reply_to, references_header
+			in_reply_to, references_header,
+			message_id_norm, ref_ids_norm, sender_check
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+		        $16, $17, $18, $19, $20, $21, $22, $23, $24)
 		RETURNING created_at, updated_at
 	`
 
-	err := db.db.QueryRowContext(ctx, query,
+	msgNormVal := sql.NullString{String: email.MessageIDNorm, Valid: email.MessageIDNorm != ""}
+	var refIDsNormPQ interface{}
+	if len(email.RefIDsNorm) > 0 {
+		refIDsNormPQ = pq.Array(email.RefIDsNorm)
+	}
+
+	if err := tx.QueryRowContext(ctx, query,
 		email.ID, email.MailboxPubkey, email.MessageID, email.FromAddress, email.ToAddress,
 		email.CC, email.BCC, email.Subject, email.Body, email.HTMLBody,
 		email.IsEncrypted, email.EncryptionNonce, email.EncryptionMode, email.SenderNpub, email.RecipientNpub,
 		email.Direction, email.Status, email.Folder, pq.Array(email.Labels),
 		email.InReplyTo, email.References,
-	).Scan(&email.CreatedAt, &email.UpdatedAt)
-
-	if err != nil {
+		msgNormVal, refIDsNormPQ, email.SenderCheck,
+	).Scan(&email.CreatedAt, &email.UpdatedAt); err != nil {
 		return fmt.Errorf("failed to create email: %w", err)
 	}
+
+	// Assign thread_id (steps 1-4 of the threading design).
+	if err := threadEmailTx(ctx, tx, email); err != nil {
+		return fmt.Errorf("failed to thread email: %w", err)
+	}
+
+	// Persist the thread_id assignment.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE emails SET thread_id = $1::uuid WHERE id = $2`,
+		email.ThreadID, email.ID,
+	); err != nil {
+		return fmt.Errorf("failed to store thread_id: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit create-email transaction: %w", err)
+	}
+	committed = true
 
 	db.logger.Info("Email created", zap.String("id", email.ID))
 	return nil
@@ -512,19 +575,26 @@ func (db *PostgreSQL) GetEmail(ctx context.Context, id string) (*Email, error) {
 		SELECT id, mailbox_pubkey, message_id, from_address, to_address, cc, bcc,
 		       subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
 		       sender_npub, recipient_npub, direction, status, read_at,
-		       folder, labels, in_reply_to, references_header, created_at, updated_at, deleted_at
+		       folder, labels, in_reply_to, references_header, created_at, updated_at, deleted_at,
+		       COALESCE(thread_id::text, id::text),
+		       COALESCE(message_id_norm, ''),
+		       COALESCE(ref_ids_norm, ARRAY[]::text[]),
+		       sender_check
 		FROM emails
 		WHERE id = $1 AND deleted_at IS NULL
 	`
 
 	email := &Email{}
 	var labels pq.StringArray
+	var refIDsNorm pq.StringArray
+	var threadID string
 	err := db.db.QueryRowContext(ctx, query, id).Scan(
 		&email.ID, &email.MailboxPubkey, &email.MessageID, &email.FromAddress, &email.ToAddress,
 		&email.CC, &email.BCC, &email.Subject, &email.Body, &email.HTMLBody,
 		&email.IsEncrypted, &email.EncryptionNonce, &email.EncryptionMode, &email.SenderNpub, &email.RecipientNpub,
 		&email.Direction, &email.Status, &email.ReadAt,
 		&email.Folder, &labels, &email.InReplyTo, &email.References, &email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
+		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck,
 	)
 
 	if err == sql.ErrNoRows {
@@ -535,6 +605,8 @@ func (db *PostgreSQL) GetEmail(ctx context.Context, id string) (*Email, error) {
 	}
 
 	email.Labels = labels
+	email.RefIDsNorm = refIDsNorm
+	email.ThreadID = &threadID
 	return email, nil
 }
 
@@ -546,19 +618,26 @@ func (db *PostgreSQL) GetEmailByMessageID(ctx context.Context, mailboxPubkey, me
 		SELECT id, mailbox_pubkey, message_id, from_address, to_address, cc, bcc,
 		       subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
 		       sender_npub, recipient_npub, direction, status, read_at,
-		       folder, labels, in_reply_to, references_header, created_at, updated_at, deleted_at
+		       folder, labels, in_reply_to, references_header, created_at, updated_at, deleted_at,
+		       COALESCE(thread_id::text, id::text),
+		       COALESCE(message_id_norm, ''),
+		       COALESCE(ref_ids_norm, ARRAY[]::text[]),
+		       sender_check
 		FROM emails
 		WHERE mailbox_pubkey = $1 AND message_id = $2 AND deleted_at IS NULL
 	`
 
 	email := &Email{}
 	var labels pq.StringArray
+	var refIDsNorm pq.StringArray
+	var threadID string
 	err := db.db.QueryRowContext(ctx, query, mailboxPubkey, messageID).Scan(
 		&email.ID, &email.MailboxPubkey, &email.MessageID, &email.FromAddress, &email.ToAddress,
 		&email.CC, &email.BCC, &email.Subject, &email.Body, &email.HTMLBody,
 		&email.IsEncrypted, &email.EncryptionNonce, &email.EncryptionMode, &email.SenderNpub, &email.RecipientNpub,
 		&email.Direction, &email.Status, &email.ReadAt,
 		&email.Folder, &labels, &email.InReplyTo, &email.References, &email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
+		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck,
 	)
 
 	if err == sql.ErrNoRows {
@@ -569,6 +648,8 @@ func (db *PostgreSQL) GetEmailByMessageID(ctx context.Context, mailboxPubkey, me
 	}
 
 	email.Labels = labels
+	email.RefIDsNorm = refIDsNorm
+	email.ThreadID = &threadID
 	return email, nil
 }
 
@@ -685,7 +766,11 @@ func (db *PostgreSQL) ListEmails(ctx context.Context, mailboxPubkey string, filt
 		       subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
 		       sender_npub, recipient_npub, direction, status, read_at,
 		       folder, labels, in_reply_to, references_header, created_at, updated_at, deleted_at,
-		       EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id) AS has_attachments
+		       EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id) AS has_attachments,
+		       COALESCE(thread_id::text, id::text),
+		       COALESCE(message_id_norm, ''),
+		       COALESCE(ref_ids_norm, ARRAY[]::text[]),
+		       sender_check
 		%s
 		ORDER BY %s %s
 		LIMIT $%d OFFSET $%d
@@ -703,6 +788,8 @@ func (db *PostgreSQL) ListEmails(ctx context.Context, mailboxPubkey string, filt
 	for rows.Next() {
 		email := &Email{}
 		var labels pq.StringArray
+		var refIDsNorm pq.StringArray
+		var threadID string
 		err := rows.Scan(
 			&email.ID, &email.MailboxPubkey, &email.MessageID, &email.FromAddress, &email.ToAddress,
 			&email.CC, &email.BCC, &email.Subject, &email.Body, &email.HTMLBody,
@@ -710,11 +797,14 @@ func (db *PostgreSQL) ListEmails(ctx context.Context, mailboxPubkey string, filt
 			&email.Direction, &email.Status, &email.ReadAt,
 			&email.Folder, &labels, &email.InReplyTo, &email.References, &email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
 			&email.HasAttachments,
+			&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck,
 		)
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to scan email: %w", err)
 		}
 		email.Labels = labels
+		email.RefIDsNorm = refIDsNorm
+		email.ThreadID = &threadID
 		emails = append(emails, email)
 	}
 
@@ -1796,4 +1886,491 @@ func (db *PostgreSQL) GetAddressesByPubkey(ctx context.Context, pubkey string) (
 	}
 
 	return addrs, rows.Err()
+}
+
+// ============================================================================
+// Thread operations (migration 015)
+// ============================================================================
+
+// backfillLockKey is a session-level advisory lock key used by BackfillThreads
+// to ensure only one replica runs the backfill at a time.
+const backfillLockKey int64 = 0x636c6f697374720A // "cloistr" + 0x0A
+
+// BackfillThreads fills thread_id, message_id_norm, and ref_ids_norm for
+// every row that has thread_id IS NULL (i.e. stored before migration 015).
+// It is idempotent: running it again after it finishes is a no-op.
+//
+// Only one replica runs at a time: the function tries to acquire a
+// session-level advisory lock. If it cannot (another replica holds it), it
+// returns nil immediately. The lock is released when the function returns.
+//
+// Messages are processed oldest-first in batches of 500 to bound the
+// transaction size. The count of processed rows is logged; individual ids
+// and addresses are never logged.
+func (db *PostgreSQL) BackfillThreads(ctx context.Context) error {
+	// A session-level lock persists across the many transactions this
+	// function opens, so it must be taken and released on ONE connection:
+	// through the pool, the unlock can land on another connection, fail
+	// silently, and leave the lock held on a pooled connection so that every
+	// later backfill on every replica skips.
+	conn, err := db.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("backfill: reserve connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	var acquired bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT pg_try_advisory_lock($1)`, backfillLockKey,
+	).Scan(&acquired); err != nil {
+		return fmt.Errorf("backfill: acquire advisory lock: %w", err)
+	}
+	if !acquired {
+		db.logger.Debug("thread backfill: another replica is running it, skipping")
+		return nil
+	}
+	defer func() {
+		var released bool
+		if err := conn.QueryRowContext(context.Background(),
+			`SELECT pg_advisory_unlock($1)`, backfillLockKey,
+		).Scan(&released); err != nil || !released {
+			db.logger.Warn("thread backfill: failed to release advisory lock", zap.Error(err))
+		}
+	}()
+
+	db.logger.Debug("thread backfill: starting")
+	const batchSize = 500
+	totalProcessed := 0
+
+	for {
+		// Fetch a batch of rows that need threading.
+		type row struct {
+			id            string
+			mailboxPubkey string
+			messageID     sql.NullString
+			inReplyTo     sql.NullString
+			references    sql.NullString
+		}
+		rows, err := db.db.QueryContext(ctx, `
+			SELECT id, mailbox_pubkey, message_id, in_reply_to, references_header
+			FROM emails
+			WHERE thread_id IS NULL
+			ORDER BY created_at ASC
+			LIMIT $1
+		`, batchSize)
+		if err != nil {
+			return fmt.Errorf("backfill: fetch batch: %w", err)
+		}
+
+		var batch []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.mailboxPubkey, &r.messageID, &r.inReplyTo, &r.references); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("backfill: scan row: %w", err)
+			}
+			batch = append(batch, r)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("backfill: rows error: %w", err)
+		}
+
+		if len(batch) == 0 {
+			break
+		}
+
+		// Group batch by mailbox so we lock each mailbox only once per batch.
+		byMailbox := map[string][]row{}
+		for _, r := range batch {
+			byMailbox[r.mailboxPubkey] = append(byMailbox[r.mailboxPubkey], r)
+		}
+
+		for mailbox, mbRows := range byMailbox {
+			tx, err := db.db.BeginTx(ctx, nil)
+			if err != nil {
+				return fmt.Errorf("backfill: begin tx: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, mailbox,
+			); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("backfill: acquire mailbox lock: %w", err)
+			}
+
+			for _, r := range mbRows {
+				// Reconstruct the Email fields needed by threadEmailTx.
+				var msgID *string
+				if r.messageID.Valid {
+					msgID = &r.messageID.String
+				}
+				var inRT *string
+				if r.inReplyTo.Valid {
+					inRT = &r.inReplyTo.String
+				}
+				var refs *string
+				if r.references.Valid {
+					refs = &r.references.String
+				}
+
+				e := &Email{
+					ID:            r.id,
+					MailboxPubkey: mailbox,
+					MessageID:     msgID,
+					InReplyTo:     inRT,
+					References:    refs,
+				}
+				e.MessageIDNorm = normMessageID(func() string {
+					if msgID != nil {
+						return *msgID
+					}
+					return ""
+				}())
+				e.RefIDsNorm = collectRefIDsNorm(inRT, refs)
+
+				// Update the normalised fields first.
+				msgNormVal := sql.NullString{String: e.MessageIDNorm, Valid: e.MessageIDNorm != ""}
+				var refIDsNormPQ interface{}
+				if len(e.RefIDsNorm) > 0 {
+					refIDsNormPQ = pq.Array(e.RefIDsNorm)
+				}
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE emails
+					SET message_id_norm = $1, ref_ids_norm = $2
+					WHERE id = $3 AND thread_id IS NULL
+				`, msgNormVal, refIDsNormPQ, e.ID); err != nil {
+					_ = tx.Rollback()
+					return fmt.Errorf("backfill: update norm fields: %w", err)
+				}
+
+				// Now thread this email.
+				if err := threadEmailTx(ctx, tx, e); err != nil {
+					_ = tx.Rollback()
+					return fmt.Errorf("backfill: thread email: %w", err)
+				}
+
+				// Persist thread_id.
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE emails SET thread_id = $1::uuid WHERE id = $2
+				`, e.ThreadID, e.ID); err != nil {
+					_ = tx.Rollback()
+					return fmt.Errorf("backfill: update thread_id: %w", err)
+				}
+			}
+
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("backfill: commit: %w", err)
+			}
+		}
+
+		totalProcessed += len(batch)
+		if len(batch) < batchSize {
+			break
+		}
+	}
+
+	if totalProcessed > 0 {
+		db.logger.Info("thread backfill: complete", zap.Int("processed", totalProcessed))
+	}
+	return nil
+}
+
+// scanEmail scans one row from a SELECT that includes the standard thread columns.
+// Columns expected (in order after the last non-thread column):
+//   has_attachments, coalesce(thread_id), coalesce(message_id_norm),
+//   coalesce(ref_ids_norm), sender_check
+func scanEmailWithThread(email *Email, labels *pq.StringArray, refIDsNorm *pq.StringArray, threadID *string, rows interface {
+	Scan(...interface{}) error
+}) error {
+	return rows.Scan(
+		&email.ID, &email.MailboxPubkey, &email.MessageID, &email.FromAddress, &email.ToAddress,
+		&email.CC, &email.BCC, &email.Subject, &email.Body, &email.HTMLBody,
+		&email.IsEncrypted, &email.EncryptionNonce, &email.EncryptionMode, &email.SenderNpub, &email.RecipientNpub,
+		&email.Direction, &email.Status, &email.ReadAt,
+		&email.Folder, labels, &email.InReplyTo, &email.References,
+		&email.NostrVerified, &email.NostrVerificationError, &email.NostrVerifiedAt,
+		&email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
+		&email.HasAttachments, threadID, &email.MessageIDNorm, refIDsNorm, &email.SenderCheck,
+	)
+}
+
+const threadEmailSelectCols = `
+	id, mailbox_pubkey, message_id, from_address, to_address, cc, bcc,
+	subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
+	sender_npub, recipient_npub, direction, status, read_at,
+	folder, labels, in_reply_to, references_header,
+	nostr_verified, nostr_verification_error, nostr_verified_at,
+	created_at, updated_at, deleted_at,
+	EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id) AS has_attachments,
+	COALESCE(thread_id::text, id::text),
+	COALESCE(message_id_norm, ''),
+	COALESCE(ref_ids_norm, ARRAY[]::text[]),
+	sender_check
+`
+
+// GetThreadMessages returns all messages in a thread for the given mailbox,
+// sent and received, oldest first. thread_id must be a UUID string; the
+// caller is responsible for validating it.
+func (db *PostgreSQL) GetThreadMessages(ctx context.Context, mailboxPubkey, threadID string) ([]*Email, error) {
+	query := fmt.Sprintf(`
+		SELECT %s
+		FROM emails
+		WHERE mailbox_pubkey = $1
+		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND deleted_at IS NULL
+		ORDER BY created_at ASC
+	`, threadEmailSelectCols)
+
+	rows, err := db.db.QueryContext(ctx, query, mailboxPubkey, threadID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get thread messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var emails []*Email
+	for rows.Next() {
+		email := &Email{}
+		var labels pq.StringArray
+		var refIDsNorm pq.StringArray
+		var tid string
+		if err := scanEmailWithThread(email, &labels, &refIDsNorm, &tid, rows); err != nil {
+			return nil, fmt.Errorf("failed to scan thread message: %w", err)
+		}
+		email.Labels = labels
+		email.RefIDsNorm = refIDsNorm
+		email.ThreadID = &tid
+		emails = append(emails, email)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating thread messages: %w", err)
+	}
+	return emails, nil
+}
+
+// ListThreads returns one ThreadSummary per conversation that has at least one
+// message in the given folder. Paging and sort are by the newest message in
+// the thread's folder scope. The total is the number of distinct threads.
+func (db *PostgreSQL) ListThreads(ctx context.Context, mailboxPubkey string, filter *EmailFilter, opts ListOptions) ([]ThreadSummary, int, error) {
+	// Build the WHERE clause for the base scope (folder + other filters).
+	baseWhere := `mailbox_pubkey = $1 AND deleted_at IS NULL`
+	args := []interface{}{mailboxPubkey}
+	argCount := 1
+
+	if filter != nil {
+		if filter.Folder != "" {
+			argCount++
+			baseWhere += fmt.Sprintf(" AND folder = $%d", argCount)
+			args = append(args, filter.Folder)
+		}
+		if filter.Direction != "" {
+			argCount++
+			baseWhere += fmt.Sprintf(" AND direction = $%d", argCount)
+			args = append(args, filter.Direction)
+		}
+		if filter.Status != "" {
+			argCount++
+			baseWhere += fmt.Sprintf(" AND status = $%d", argCount)
+			args = append(args, filter.Status)
+		}
+	}
+
+	// Count distinct threads in the folder scope.
+	countQ := fmt.Sprintf(`
+		SELECT COUNT(DISTINCT COALESCE(thread_id::text, id::text))
+		FROM emails
+		WHERE %s
+	`, baseWhere)
+	var total int
+	if err := db.db.QueryRowContext(ctx, countQ, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("list threads count: %w", err)
+	}
+
+	// For each thread, pick the newest message (by folder scope) for display,
+	// and compute counts across the WHOLE mailbox thread (not just this folder).
+	//
+	// CTE approach:
+	//   ranked  – newest message per thread in the folder scope
+	//   counts  – message_count and unread_count across the whole mailbox thread
+	//   parts   – up to 3 participants (distinct from_address newest first)
+	listQ := fmt.Sprintf(`
+		WITH scope AS (
+			SELECT *, COALESCE(thread_id::text, id::text) AS tid
+			FROM emails
+			WHERE %s
+		),
+		ranked AS (
+			SELECT *,
+			       ROW_NUMBER() OVER (PARTITION BY tid ORDER BY created_at DESC) AS rn
+			FROM scope
+		),
+		counts AS (
+			SELECT COALESCE(thread_id::text, id::text) AS tid,
+			       COUNT(*) AS message_count,
+			       COUNT(*) FILTER (WHERE read_at IS NULL AND direction = 'received') AS unread_count
+			FROM emails
+			WHERE mailbox_pubkey = $1 AND deleted_at IS NULL
+			GROUP BY COALESCE(thread_id::text, id::text)
+		)
+		SELECT r.id, r.tid, r.from_address, r.subject, r.folder,
+		       r.created_at, r.read_at, r.is_encrypted, r.sender_check,
+		       r.labels, r.nostr_verified,
+		       EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = r.id),
+		       c.message_count, c.unread_count
+		FROM ranked r
+		JOIN counts c ON c.tid = r.tid
+		WHERE r.rn = 1
+		ORDER BY r.created_at DESC
+		LIMIT $%d OFFSET $%d
+	`, baseWhere, argCount+1, argCount+2)
+
+	listArgs := append(args, opts.Limit, opts.Offset)
+	rows, err := db.db.QueryContext(ctx, listQ, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list threads query: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var summaries []ThreadSummary
+	for rows.Next() {
+		var s ThreadSummary
+		var labels pq.StringArray
+		if err := rows.Scan(
+			&s.ID, &s.ThreadID, &s.FromAddress, &s.Subject, &s.Folder,
+			&s.CreatedAt, &s.ReadAt, &s.IsEncrypted, &s.SenderCheck,
+			&labels, &s.NostrVerified,
+			&s.HasAttachments,
+			&s.MessageCount, &s.UnreadCount,
+		); err != nil {
+			return nil, 0, fmt.Errorf("list threads scan: %w", err)
+		}
+		s.Labels = labels
+		summaries = append(summaries, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list threads rows: %w", err)
+	}
+
+	// Fetch up to 3 participants per thread (distinct from_address, newest
+	// first). Do this in a single query for all threads.
+	if len(summaries) > 0 {
+		threadIDs := make([]string, len(summaries))
+		for i, s := range summaries {
+			threadIDs[i] = s.ThreadID
+		}
+		partQ := `
+			SELECT COALESCE(thread_id::text, id::text) AS tid, from_address, MAX(created_at) AS latest
+			FROM emails
+			WHERE mailbox_pubkey = $1
+			  AND deleted_at IS NULL
+			  AND COALESCE(thread_id::text, id::text) = ANY($2)
+			GROUP BY COALESCE(thread_id::text, id::text), from_address
+			ORDER BY COALESCE(thread_id::text, id::text), MAX(created_at) DESC
+		`
+		prows, err := db.db.QueryContext(ctx, partQ, mailboxPubkey, pq.Array(threadIDs))
+		if err != nil {
+			return nil, 0, fmt.Errorf("list threads participants: %w", err)
+		}
+		defer func() { _ = prows.Close() }()
+
+		partsByThread := map[string][]string{}
+		for prows.Next() {
+			var tid, addr string
+			var latest time.Time
+			if err := prows.Scan(&tid, &addr, &latest); err != nil {
+				return nil, 0, fmt.Errorf("list threads participants scan: %w", err)
+			}
+			if len(partsByThread[tid]) < 3 {
+				partsByThread[tid] = append(partsByThread[tid], addr)
+			}
+		}
+		if err := prows.Err(); err != nil {
+			return nil, 0, fmt.Errorf("list threads participants rows: %w", err)
+		}
+		for i := range summaries {
+			summaries[i].Participants = partsByThread[summaries[i].ThreadID]
+		}
+	}
+
+	return summaries, total, nil
+}
+
+// MarkThreadRead marks all received messages in a thread as read.
+func (db *PostgreSQL) MarkThreadRead(ctx context.Context, mailboxPubkey, threadID string) error {
+	_, err := db.db.ExecContext(ctx, `
+		UPDATE emails
+		SET read_at = CURRENT_TIMESTAMP
+		WHERE mailbox_pubkey = $1
+		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND direction = 'received'
+		  AND read_at IS NULL
+		  AND deleted_at IS NULL
+	`, mailboxPubkey, threadID)
+	if err != nil {
+		return fmt.Errorf("mark thread read: %w", err)
+	}
+	return nil
+}
+
+// ThreadExists reports whether the mailbox holds any undeleted message of
+// the thread. Thread actions use it to answer 404 for a thread that is not
+// the caller's, instead of a silent no-op that looks like success.
+func (db *PostgreSQL) ThreadExists(ctx context.Context, mailboxPubkey, threadID string) (bool, error) {
+	var exists bool
+	err := db.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM emails
+			WHERE mailbox_pubkey = $1
+			  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+			  AND deleted_at IS NULL
+		)
+	`, mailboxPubkey, threadID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("thread exists: %w", err)
+	}
+	return exists, nil
+}
+
+// MarkThreadUnread clears read_at for all messages in a thread.
+func (db *PostgreSQL) MarkThreadUnread(ctx context.Context, mailboxPubkey, threadID string) error {
+	_, err := db.db.ExecContext(ctx, `
+		UPDATE emails
+		SET read_at = NULL
+		WHERE mailbox_pubkey = $1
+		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND deleted_at IS NULL
+	`, mailboxPubkey, threadID)
+	if err != nil {
+		return fmt.Errorf("mark thread unread: %w", err)
+	}
+	return nil
+}
+
+// ArchiveThread moves all messages in a thread to the Archive folder.
+func (db *PostgreSQL) ArchiveThread(ctx context.Context, mailboxPubkey, threadID string) error {
+	_, err := db.db.ExecContext(ctx, `
+		UPDATE emails
+		SET folder = 'Archive', status = 'archived'
+		WHERE mailbox_pubkey = $1
+		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND deleted_at IS NULL
+	`, mailboxPubkey, threadID)
+	if err != nil {
+		return fmt.Errorf("archive thread: %w", err)
+	}
+	return nil
+}
+
+// DeleteThread soft-deletes all messages in a thread.
+func (db *PostgreSQL) DeleteThread(ctx context.Context, mailboxPubkey, threadID string) error {
+	_, err := db.db.ExecContext(ctx, `
+		UPDATE emails
+		SET deleted_at = CURRENT_TIMESTAMP, status = 'deleted'
+		WHERE mailbox_pubkey = $1
+		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND deleted_at IS NULL
+	`, mailboxPubkey, threadID)
+	if err != nil {
+		return fmt.Errorf("delete thread: %w", err)
+	}
+	return nil
 }

@@ -22,7 +22,7 @@ func TestHTMLOnlyInbound_RoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := receivedRecord(parsed, "bob@cloistr.xyz", "pubkey", nil)
+	rec := receivedRecord(parsed, "bob@cloistr.xyz", "pubkey", nil, nil, nil)
 	if rec.HTMLBody == nil || norm(*rec.HTMLBody) != html {
 		t.Fatalf("stored html_body = %v", rec.HTMLBody)
 	}

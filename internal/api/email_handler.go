@@ -15,6 +15,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
 )
@@ -307,13 +308,20 @@ func derefString(s *string) string {
 	return *s
 }
 
-// ListEmailsV2 lists emails for the authenticated user
+// ListEmailsV2 lists emails for the authenticated user, or threads when
+// group=thread is set.
 func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 	h.logger.Debug("ListEmailsV2: processing request")
 
 	userNpub := getUserID(r.Context())
 	if userNpub == "" {
 		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	// Delegate to thread listing when group=thread is requested.
+	if r.URL.Query().Get("group") == "thread" {
+		h.ListThreadsV2(w, r)
 		return
 	}
 
@@ -805,4 +813,345 @@ func listOptions(page, limit int) storage.ListOptions {
 		OrderBy:   "created_at",
 		OrderDesc: true,
 	}
+}
+
+// ============================================================================
+// Thread handlers (migration 015)
+// ============================================================================
+
+// isValidUUID returns true if s is a standard UUID (any variant/version).
+// A thread_id that is not a valid UUID is a 404 before any DB access.
+func isValidUUID(s string) bool {
+	_, err := uuid.Parse(s)
+	return err == nil
+}
+
+// ListThreadsV2 handles GET /email?group=thread.
+// Returns one ThreadSummaryResponse per conversation.
+func (h *EmailHandler) ListThreadsV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	query := r.URL.Query()
+	page := 1
+	limit := 25
+	if p := query.Get("page"); p != "" {
+		if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	if l := query.Get("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 100 {
+			limit = parsed
+		}
+	}
+
+	filter := &storage.EmailFilter{
+		Folder: query.Get("folder"),
+	}
+	if filter.Folder == "" {
+		filter.Folder = "INBOX"
+	}
+
+	opts := storage.ListOptions{
+		Limit:     limit,
+		Offset:    (page - 1) * limit,
+		OrderDesc: true,
+	}
+
+	// Get mailbox pubkey from npub.
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	summaries, total, err := h.emailSvc.DB().ListThreads(r.Context(), mailboxPubkey, filter, opts)
+	if err != nil {
+		h.logger.Error("Failed to list threads", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to list threads").WriteResponse(w)
+		return
+	}
+
+	resp := ListThreadsResponse{
+		Threads: make([]ThreadSummaryResponse, 0, len(summaries)),
+		Total:   total,
+		Page:    page,
+		Limit:   limit,
+	}
+	for _, s := range summaries {
+		ts := ThreadSummaryResponse{
+			ThreadID:       s.ThreadID,
+			MessageCount:   s.MessageCount,
+			UnreadCount:    s.UnreadCount,
+			Participants:   s.Participants,
+			ID:             s.ID,
+			From:           s.FromAddress,
+			Subject:        s.Subject,
+			Folder:         s.Folder,
+			CreatedAt:      s.CreatedAt.Format("2006-01-02T15:04:05Z"),
+			IsEncrypted:    s.IsEncrypted,
+			Labels:         s.Labels,
+			HasAttachments: s.HasAttachments,
+			NostrVerified:  s.NostrVerified,
+		}
+		if s.ReadAt != nil {
+			ts.ReadAt = s.ReadAt.Format("2006-01-02T15:04:05Z")
+		}
+		if s.SenderCheck != nil {
+			ts.SenderCheck = *s.SenderCheck
+		}
+		if ts.Participants == nil {
+			ts.Participants = []string{}
+		}
+		if ts.Labels == nil {
+			ts.Labels = []string{}
+		}
+		resp.Threads = append(resp.Threads, ts)
+	}
+
+	h.respondJSON(w, http.StatusOK, resp)
+}
+
+// GetThreadV2 handles GET /email/thread/{thread_id}.
+// Returns all messages in the thread oldest first; marks received messages
+// read unless ?peek=1.
+func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	threadID := mux.Vars(r)["thread_id"]
+	if !isValidUUID(threadID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	peek := r.URL.Query().Get("peek") == "1"
+
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	messages, err := h.emailSvc.DB().GetThreadMessages(r.Context(), mailboxPubkey, threadID)
+	if err != nil {
+		h.logger.Error("Failed to get thread messages", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to get thread").WriteResponse(w)
+		return
+	}
+
+	if len(messages) == 0 {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	// Mark received messages read unless peeking (R26).
+	if !peek {
+		if err := h.emailSvc.DB().MarkThreadRead(r.Context(), mailboxPubkey, threadID); err != nil {
+			h.logger.Warn("Failed to mark thread read", zap.Error(err))
+			// non-fatal
+		}
+	}
+
+	// Compute new_participant: collect the set of addresses seen in earlier
+	// messages' From/To/Cc, then mark a received message as new_participant
+	// if its From address was not seen before.
+	seenAddresses := map[string]struct{}{}
+	addAddresses := func(msg *storage.Email, include bool) {
+		if !include {
+			return
+		}
+		seenAddresses[strings.ToLower(msg.FromAddress)] = struct{}{}
+		seenAddresses[strings.ToLower(msg.ToAddress)] = struct{}{}
+		if msg.CC != nil {
+			for _, a := range strings.Split(*msg.CC, ",") {
+				seenAddresses[strings.ToLower(strings.TrimSpace(a))] = struct{}{}
+			}
+		}
+	}
+
+	resp := GetThreadResponse{ThreadID: threadID}
+	for i, msg := range messages {
+		// Before processing this message, record whether it's a new participant.
+		fromLower := strings.ToLower(msg.FromAddress)
+		isNew := false
+		if msg.Direction == "received" {
+			_, known := seenAddresses[fromLower]
+			isNew = !known
+		}
+		// Add all addresses from this message to the seen set for subsequent messages.
+		addAddresses(msg, i >= 0)
+
+		// Build attachment list (metadata only).
+		var attachments []AttachmentResponseV2
+		for _, a := range msg.Labels { // labels not attachments; attachments fetched separately
+			_ = a
+		}
+		_ = attachments
+
+		msgResp := ThreadMessageResponse{
+			ID:             msg.ID,
+			From:           msg.FromAddress,
+			To:             []string{msg.ToAddress},
+			Subject:        msg.Subject,
+			IsEncrypted:    msg.IsEncrypted,
+			ThreadID:       threadID,
+			NewParticipant: isNew,
+			Folder:         msg.Folder,
+			Labels:         msg.Labels,
+			NostrVerified:  msg.NostrVerified,
+			CreatedAt:      msg.CreatedAt.Format("2006-01-02T15:04:05Z"),
+		}
+		if msg.CC != nil {
+			msgResp.CC = []string{*msg.CC}
+		}
+		if msg.MessageID != nil {
+			msgResp.MessageID = *msg.MessageID
+		}
+		if msg.InReplyTo != nil {
+			msgResp.InReplyTo = *msg.InReplyTo
+		}
+		if msg.References != nil {
+			msgResp.References = *msg.References
+		}
+		if msg.SenderCheck != nil {
+			msgResp.SenderCheck = *msg.SenderCheck
+		}
+		if msg.ReadAt != nil {
+			msgResp.ReadAt = msg.ReadAt.Format("2006-01-02T15:04:05Z")
+		}
+		if msg.NostrVerifiedAt != nil {
+			msgResp.NostrVerifiedAt = msg.NostrVerifiedAt.Format("2006-01-02T15:04:05Z")
+		}
+		if msg.SenderNpub != nil {
+			msgResp.SenderPubkey = *msg.SenderNpub
+		}
+		if msg.EncryptionMode != nil {
+			msgResp.EncryptionMode = *msg.EncryptionMode
+		}
+		// Body: same logic as GetEmailV2 — if encrypted and no decrypted body
+		// available, set RequiresClientDecryption.
+		if msg.IsEncrypted && msg.EncryptionMode != nil && *msg.EncryptionMode == "client" {
+			msgResp.RequiresClientDecryption = true
+			msgResp.EncryptedBody = msg.Body
+		} else {
+			msgResp.Body = msg.Body
+			if msg.HTMLBody != nil {
+				msgResp.HTMLBody = *msg.HTMLBody
+			}
+		}
+		if msgResp.Labels == nil {
+			msgResp.Labels = []string{}
+		}
+		resp.Messages = append(resp.Messages, msgResp)
+	}
+
+	h.respondJSON(w, http.StatusOK, resp)
+}
+
+// PatchThreadActionV2 handles PATCH /email/thread/{thread_id}/read,
+// .../unread, and .../archive. The action is derived from the last path
+// segment (registered as three separate literal routes, not a {action} var).
+func (h *EmailHandler) PatchThreadActionV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	vars := mux.Vars(r)
+	threadID := vars["thread_id"]
+
+	// Derive action from the final path segment.
+	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
+	action := parts[len(parts)-1]
+
+	if !isValidUUID(threadID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	exists, err := h.emailSvc.DB().ThreadExists(r.Context(), mailboxPubkey, threadID)
+	if err != nil {
+		h.logger.Error("Failed to look up thread", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to look up thread").WriteResponse(w)
+		return
+	}
+	if !exists {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	switch action {
+	case "read":
+		err = h.emailSvc.DB().MarkThreadRead(r.Context(), mailboxPubkey, threadID)
+	case "unread":
+		err = h.emailSvc.DB().MarkThreadUnread(r.Context(), mailboxPubkey, threadID)
+	case "archive":
+		err = h.emailSvc.DB().ArchiveThread(r.Context(), mailboxPubkey, threadID)
+	default:
+		errors.BadRequest("VALIDATION_FAILED", "action must be read, unread, or archive").WriteResponse(w)
+		return
+	}
+
+	if err != nil {
+		h.logger.Error("Failed to apply thread action", zap.String("action", action), zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to apply action").WriteResponse(w)
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": action})
+}
+
+// DeleteThreadV2 handles DELETE /email/thread/{thread_id}.
+func (h *EmailHandler) DeleteThreadV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	threadID := mux.Vars(r)["thread_id"]
+	if !isValidUUID(threadID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	exists, err := h.emailSvc.DB().ThreadExists(r.Context(), mailboxPubkey, threadID)
+	if err != nil {
+		h.logger.Error("Failed to look up thread", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to look up thread").WriteResponse(w)
+		return
+	}
+	if !exists {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	if err := h.emailSvc.DB().DeleteThread(r.Context(), mailboxPubkey, threadID); err != nil {
+		h.logger.Error("Failed to delete thread", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to delete thread").WriteResponse(w)
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
