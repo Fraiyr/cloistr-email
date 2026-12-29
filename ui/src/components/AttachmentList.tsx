@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { emailAPI, type Attachment } from '../lib/api'
-import { decryptAttachment } from '../lib/attachment-crypto'
+import type { Attachment } from '../lib/api'
+import { fetchAttachment, ReaderError } from '../lib/open-message'
 import { saveFile } from '../lib/save-file'
 import type { clientModeSigner } from '../lib/client-signer'
 
@@ -19,21 +19,10 @@ export default function AttachmentList({ emailId, attachments, signer }: Props) 
     setBusy((b) => ({ ...b, [attachmentId]: true }))
     setErrors(({ [attachmentId]: _, ...rest }) => rest)
     try {
-      const { data: att } = await emailAPI.getAttachment(emailId, attachmentId)
-      if (att.requires_client_decryption && att.ciphertext) {
-        // Encrypted for the reader's key: the real name and type are inside.
-        if (!signer) throw new Reason('Your signer cannot decrypt this file.')
-        const opened = await decryptAttachment(att.ciphertext, signer).catch(() => {
-          throw new Reason('This file could not be decrypted with your key.')
-        })
-        saveFile(opened.data_base64, opened.content_type, opened.filename)
-      } else if (att.data_base64 !== undefined) {
-        saveFile(att.data_base64, att.content_type, filename)
-      } else {
-        throw new Reason('The server sent no content for this file.')
-      }
+      const file = await fetchAttachment(emailId, { attachment_id: attachmentId, filename }, signer)
+      saveFile(file.data_base64, file.content_type, file.filename)
     } catch (err) {
-      const message = err instanceof Reason ? err.message : 'Download failed. Check your connection and try again.'
+      const message = err instanceof ReaderError ? err.message : 'Download failed. Check your connection and try again.'
       setErrors((e) => ({ ...e, [attachmentId]: message }))
     } finally {
       setBusy((b) => ({ ...b, [attachmentId]: false }))
@@ -83,6 +72,3 @@ export default function AttachmentList({ emailId, attachments, signer }: Props) 
     </div>
   )
 }
-
-/** An error whose text is meant for the reader. */
-class Reason extends Error {}
