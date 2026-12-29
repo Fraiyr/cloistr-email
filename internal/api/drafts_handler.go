@@ -13,6 +13,32 @@ import (
 	"go.uber.org/zap"
 )
 
+// DeleteDraftV2 handles DELETE /api/v2/email/drafts/{id}.
+// Permanently removes a draft owned by the caller. Only direction='draft' rows
+// are eligible; a 404 is returned for any other email.
+func (h *EmailHandler) DeleteDraftV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+	draftID := mux.Vars(r)["id"]
+	if draftID == "" {
+		errors.BadRequest("VALIDATION_FAILED", "draft id required").WriteResponse(w)
+		return
+	}
+	if err := h.emailSvc.DeleteDraft(r.Context(), userNpub, draftID); err != nil {
+		if stderrors.Is(err, email.ErrDraftNotFound) {
+			errors.NotFound("RESOURCE_NOT_FOUND", "draft not found").WriteResponse(w)
+			return
+		}
+		h.logger.Error("Failed to delete draft", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to delete draft").WriteResponse(w)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 // SaveDraftRequestV2 is the compose screen's draft. For an encrypted draft,
 // body is the client body envelope (wrapped to the sender) and subject is
 // ignored: the real subject is inside the envelope.

@@ -790,18 +790,30 @@ func appendEmailFilter(baseQuery string, args []interface{}, argCount int, filte
 	return baseQuery, args, argCount
 }
 
-// ListEmails lists emails for a user with filtering and pagination
+// ListEmails lists emails for a user with filtering and pagination.
+// When filter.Status == "deleted" the query returns only Trash rows
+// (deleted_at IS NOT NULL) ordered by deleted_at DESC instead of created_at.
+// Every other list keeps the deleted_at IS NULL guard.
 func (db *PostgreSQL) ListEmails(ctx context.Context, mailboxPubkey string, filter *EmailFilter, opts ListOptions) ([]*Email, int, error) {
 	db.logger.Debug("Listing emails",
-		zap.String("mailbox_pubkey", mailboxPubkey),
 		zap.Int("limit", opts.Limit),
 		zap.Int("offset", opts.Offset))
 
+	// Trash requests see only deleted rows; everything else sees only live rows.
+	trashMode := filter != nil && filter.Status == "deleted"
+
+	var deletedCond string
+	if trashMode {
+		deletedCond = "AND deleted_at IS NOT NULL"
+	} else {
+		deletedCond = "AND deleted_at IS NULL"
+	}
+
 	// Build the query
-	baseQuery := `
+	baseQuery := fmt.Sprintf(`
 		FROM emails
-		WHERE mailbox_pubkey = $1 AND deleted_at IS NULL
-	`
+		WHERE mailbox_pubkey = $1 %s
+	`, deletedCond)
 	args := []interface{}{mailboxPubkey}
 	argCount := 1
 
@@ -822,7 +834,12 @@ func (db *PostgreSQL) ListEmails(ctx context.Context, mailboxPubkey string, filt
 	}
 	orderBy := opts.OrderBy
 	if orderBy == "" {
-		orderBy = "created_at"
+		if trashMode {
+			// Trash lists newest deletion first.
+			orderBy = "deleted_at"
+		} else {
+			orderBy = "created_at"
+		}
 	}
 
 	selectQuery := fmt.Sprintf(`
@@ -1098,34 +1115,140 @@ func (db *PostgreSQL) DeleteEmail(ctx context.Context, id string) error {
 	return nil
 }
 
-// PermanentlyDeleteEmail permanently removes an email
-func (db *PostgreSQL) PermanentlyDeleteEmail(ctx context.Context, id string) error {
-	db.logger.Debug("Permanently deleting email", zap.String("id", id))
-
-	// Use transaction to ensure atomicity
-	tx, err := db.db.BeginTx(ctx, nil)
+// GetEmailIncludingDeleted retrieves an email by ID regardless of deleted_at,
+// but scoped to the given mailbox. Returns nil if not found (or not owned).
+func (db *PostgreSQL) GetEmailIncludingDeleted(ctx context.Context, mailboxPubkey, id string) (*Email, error) {
+	query := `
+		SELECT id, mailbox_pubkey, message_id, from_address, to_address, cc, bcc,
+		       subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
+		       sender_npub, recipient_npub, direction, status, read_at,
+		       folder, labels, in_reply_to, references_header, created_at, updated_at, deleted_at,
+		       COALESCE(thread_id::text, id::text),
+		       COALESCE(message_id_norm, ''),
+		       COALESCE(ref_ids_norm, ARRAY[]::text[]),
+		       sender_check
+		FROM emails
+		WHERE id = $1 AND mailbox_pubkey = $2
+	`
+	email := &Email{}
+	var labels pq.StringArray
+	var refIDsNorm pq.StringArray
+	var threadID string
+	err := db.db.QueryRowContext(ctx, query, id, mailboxPubkey).Scan(
+		&email.ID, &email.MailboxPubkey, &email.MessageID, &email.FromAddress, &email.ToAddress,
+		&email.CC, &email.BCC, &email.Subject, &email.Body, &email.HTMLBody,
+		&email.IsEncrypted, &email.EncryptionNonce, &email.EncryptionMode, &email.SenderNpub, &email.RecipientNpub,
+		&email.Direction, &email.Status, &email.ReadAt,
+		&email.Folder, &labels, &email.InReplyTo, &email.References, &email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
+		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
+		return nil, fmt.Errorf("failed to get email including deleted: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	email.Labels = labels
+	email.RefIDsNorm = refIDsNorm
+	email.ThreadID = &threadID
+	return email, nil
+}
 
-	// First delete attachments
-	_, err = tx.ExecContext(ctx, `DELETE FROM attachments WHERE email_id = $1`, id)
+// RestoreEmail clears deleted_at and sets status='active' for a Trash message.
+// Reports whether a row was updated (false = not found or not in Trash).
+func (db *PostgreSQL) RestoreEmail(ctx context.Context, mailboxPubkey, id string) (bool, error) {
+	res, err := db.db.ExecContext(ctx, `
+		UPDATE emails
+		SET deleted_at = NULL, status = 'active'
+		WHERE id = $1 AND mailbox_pubkey = $2 AND deleted_at IS NOT NULL
+	`, id, mailboxPubkey)
 	if err != nil {
-		return fmt.Errorf("failed to delete attachments: %w", err)
+		return false, fmt.Errorf("restore email: %w", err)
 	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
 
-	// Then delete the email
-	_, err = tx.ExecContext(ctx, `DELETE FROM emails WHERE id = $1`, id)
+// TrashedMessage is a message in Trash and its files on Blossom.
+type TrashedMessage struct {
+	ID    string
+	Files []TrashedFile
+}
+
+// TrashedFile is a stored file. Sealed ones were uploaded under Mail's service
+// key; the others under the user's own, and only the user may delete them.
+type TrashedFile struct {
+	SHA256 string
+	Sealed bool
+}
+
+// ListTrashFiles returns up to limit messages in a mailbox's Trash with their
+// stored files, newest deletion first, and how many Trash holds in all. A
+// non-empty id asks for that message alone.
+func (db *PostgreSQL) ListTrashFiles(ctx context.Context, mailboxPubkey, id string, limit int) ([]TrashedMessage, int, error) {
+	rows, err := db.db.QueryContext(ctx, `
+		WITH trash AS (
+			SELECT id, deleted_at, count(*) OVER () AS total
+			FROM emails
+			WHERE mailbox_pubkey = $1 AND deleted_at IS NOT NULL AND ($2 = '' OR id::text = $2)
+			ORDER BY deleted_at DESC, id
+			LIMIT $3
+		)
+		SELECT t.id, t.total, COALESCE(a.blossom_sha256, ''), a.blob_key IS NOT NULL
+		FROM trash t
+		LEFT JOIN attachments a ON a.email_id = t.id AND a.blossom_sha256 IS NOT NULL
+		ORDER BY t.deleted_at DESC, t.id
+	`, mailboxPubkey, id, limit)
 	if err != nil {
-		return fmt.Errorf("failed to permanently delete email: %w", err)
+		return nil, 0, fmt.Errorf("list trash files: %w", err)
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
+	defer func() { _ = rows.Close() }()
+	var out []TrashedMessage
+	total := 0
+	for rows.Next() {
+		var msgID string
+		var f TrashedFile
+		if err := rows.Scan(&msgID, &total, &f.SHA256, &f.Sealed); err != nil {
+			return nil, 0, fmt.Errorf("scan trash file: %w", err)
+		}
+		if len(out) == 0 || out[len(out)-1].ID != msgID {
+			out = append(out, TrashedMessage{ID: msgID})
+		}
+		if f.SHA256 != "" {
+			m := &out[len(out)-1]
+			m.Files = append(m.Files, f)
+		}
 	}
+	return out, total, rows.Err()
+}
 
-	return nil
+// PurgeTrash removes the named messages for good, as far as they are in this
+// mailbox's Trash, and returns how many went. Their attachment rows go with
+// them (ON DELETE CASCADE).
+func (db *PostgreSQL) PurgeTrash(ctx context.Context, mailboxPubkey string, ids []string) (int, error) {
+	res, err := db.db.ExecContext(ctx, `
+		DELETE FROM emails
+		WHERE id = ANY($1::uuid[]) AND mailbox_pubkey = $2 AND deleted_at IS NOT NULL
+	`, pq.Array(ids), mailboxPubkey)
+	if err != nil {
+		return 0, fmt.Errorf("purge trash: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// HardDeleteDraft permanently removes a single draft (direction='draft') for a
+// mailbox, regardless of deleted_at. Returns true when a row was deleted.
+func (db *PostgreSQL) HardDeleteDraft(ctx context.Context, mailboxPubkey, id string) (bool, error) {
+	res, err := db.db.ExecContext(ctx, `
+		DELETE FROM emails
+		WHERE id = $1 AND mailbox_pubkey = $2 AND direction = 'draft'
+	`, id, mailboxPubkey)
+	if err != nil {
+		return false, fmt.Errorf("hard delete draft: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // GetEmailStats returns email statistics for a user

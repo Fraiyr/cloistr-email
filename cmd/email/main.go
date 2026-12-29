@@ -542,9 +542,12 @@ func buildRouter(
 	emailV2Routes.HandleFunc("/bulk", emailHandler.BulkActionV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts", emailHandler.CreateDraftV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts/{id}", emailHandler.UpdateDraftV2).Methods("PUT")
+	emailV2Routes.HandleFunc("/drafts/{id}", emailHandler.DeleteDraftV2).Methods("DELETE")
 	emailV2Routes.HandleFunc("", emailHandler.ListEmailsV2).Methods("GET")
-	// Before /{id}, or mux would treat "stats" / "thread" as an email id.
+	// Before /{id}, or mux would treat "stats" / "thread" / "trash" as an email id.
 	emailV2Routes.HandleFunc("/stats", emailHandler.EmailStatsV2).Methods("GET")
+	// Trash endpoint: registered before /{id}.
+	emailV2Routes.HandleFunc("/trash", emailHandler.EmptyTrashV2).Methods("DELETE")
 	// Thread endpoints: registered before /{id} so mux matches "thread" as a
 	// literal path segment, not as an email id.
 	emailV2Routes.HandleFunc("/thread/{thread_id}", emailHandler.GetThreadV2).Methods("GET")
@@ -554,6 +557,8 @@ func buildRouter(
 	emailV2Routes.HandleFunc("/thread/{thread_id}", emailHandler.DeleteThreadV2).Methods("DELETE")
 	emailV2Routes.HandleFunc("/{id}", emailHandler.GetEmailV2).Methods("GET")
 	emailV2Routes.HandleFunc("/{id}", emailHandler.DeleteEmailV2).Methods("DELETE")
+	emailV2Routes.HandleFunc("/{id}/restore", emailHandler.RestoreEmailV2).Methods("POST")
+	emailV2Routes.HandleFunc("/{id}/forever", emailHandler.DeleteEmailForeverV2).Methods("DELETE")
 	emailV2Routes.HandleFunc("/{id}/archive", emailHandler.ArchiveEmailV2).Methods("PATCH")
 	emailV2Routes.HandleFunc("/{id}/read", emailHandler.MarkReadV2).Methods("PATCH")
 	emailV2Routes.HandleFunc("/{id}/unread", emailHandler.MarkUnreadV2).Methods("PATCH")
