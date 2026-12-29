@@ -1,8 +1,8 @@
-Status: REQUIREMENTS SIGNED
+Status: DESIGN SIGNED
 Owner: cloistr-mail
 Tier: none
 Signed-requirements: cloistr-orchestrator 2026-12-29 f2cd4a7c9ebb06bfd2c58b13437c8b85a139924bd3afb5dbecbdcb2ea9b75dfb
-Signed-design:
+Signed-design: cloistr-orchestrator 2026-12-29 4dec1fdb5e37cd8781ae68fa9a6cd8babe93adc06d3c35bff664e46b1fe0127e
 
 # Mail core: what Cloistr Mail does, and must keep doing
 

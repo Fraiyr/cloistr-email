@@ -1,8 +1,8 @@
-Status: REQUIREMENTS SIGNED
+Status: DESIGN SIGNED
 Owner: cloistr-mail
 Tier: none
 Signed-requirements: cloistr-orchestrator 2026-12-29 f2cd4a7c9ebb06bfd2c58b13437c8b85a139924bd3afb5dbecbdcb2ea9b75dfb
-Signed-design:
+Signed-design: cloistr-orchestrator 2026-12-29 4dec1fdb5e37cd8781ae68fa9a6cd8babe93adc06d3c35bff664e46b1fe0127e
 
 # Mail core: design for the parts being built (card #610)
 
@@ -107,7 +107,7 @@ never checked.
 |---|---|---|
 | `nostr` | Nostr signature matches the From address | "Verified sender" (as today) |
 | `domain` | DKIM passes for the From domain, or SPF passes for it | nothing extra |
-| `failed` | SPF fails or DKIM fails for the From domain, and no Nostr match | warning: "We could not confirm this message came from <address>." |
+| `failed` | a check failed for the From domain, none passed, and no Nostr match (a pass for the From domain wins: DKIM fail + SPF pass is `domain`) | warning: "We could not confirm this message came from <address>." |
 | `none` | no check gave a result (no DKIM, SPF none or neutral) | quiet note: "Sender not verified" |
 | NULL | stored before this change | quiet note: "Sender not verified" |
 
