@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
+  claimDrafts,
   composeDraftKey,
   saveDraft,
   loadDraft,
@@ -41,6 +42,7 @@ const DRAFT_FIXTURE: ComposeDraft = {
 
 beforeEach(() => {
   localStorageMock.clear()
+  claimDrafts('test-owner')
 })
 
 // ---------------------------------------------------------------------------

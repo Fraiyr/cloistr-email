@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppShell,
@@ -11,6 +11,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { SIGNER_URL } from '../lib/serviceConfig'
 import { emailAPI, endServerSession } from '../lib/api'
+import { claimDrafts, clearAllDrafts } from '../lib/draft-autosave'
 
 /**
  * Key for the desktop icons-only preference.
@@ -164,6 +165,14 @@ function MailNav({
 
 export default function Layout() {
   const { isAuthenticated, user, logout } = useBackendAuth()
+  // Drafts saved by another account on this browser are removed before this
+  // one can open them. This runs during render, not in an effect: a child
+  // page's effects (ComposePage restoring a draft) run before the parent's.
+  const claimedFor = useRef<string | null>(null)
+  if (user?.pubkey && claimedFor.current !== user.pubkey) {
+    claimDrafts(user.pubkey)
+    claimedFor.current = user.pubkey
+  }
   const navigate = useNavigate()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -256,6 +265,8 @@ export default function Layout() {
             // auth apps, so unauthenticated users would have no visible prompt.
             onSignIn: () => navigate('/login'),
             onLogout: () => {
+              // Saved drafts can hold decrypted text: none survive sign-out.
+              clearAllDrafts()
               endServerSession()
               logout()
               navigate('/login')

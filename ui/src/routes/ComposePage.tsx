@@ -128,8 +128,17 @@ export default function ComposePage() {
       (originalEmail.is_encrypted ||
         !!originalEmail.requires_client_decryption ||
         cachedProtectedSubject(originalEmail.id) !== undefined))
+  // Until the original has loaded (or if it failed to), it may be encrypted:
+  // treat it so, for the Send check and the server save.
+  const originalPending = !!originalId && !originalEmail
+  const treatEncrypted = originalEncrypted || originalPending
+  // Server-side mode encrypts the body only; its subject travels readable, so
+  // it needs the same confirm as no encryption.
+  const subjectReadable = encryptionMode === 'none' || encryptionMode === 'server'
   const [plainConfirmed, setPlainConfirmed] = useState(false)
-  const plainNeedsConfirm = originalEncrypted && encryptionMode === 'none' && !plainConfirmed
+  const plainNeedsConfirm = treatEncrypted && subjectReadable && !plainConfirmed
+  // A confirm covers one mode choice: any change of mode asks again.
+  useEffect(() => setPlainConfirmed(false), [encryptionMode])
 
   // The user's preferred encryption mode. Until it loads (or if it fails to)
   // the mode is not settled and nothing is saved to the server.
@@ -145,7 +154,6 @@ export default function ComposePage() {
 
   // An explicit choice in the mode picker settles the mode.
   const chooseMode = (mode: EncryptionMode) => {
-    if (mode === 'none') setPlainConfirmed(false)
     setEncryptionMode(mode)
     setModeSettled(true)
   }
@@ -246,12 +254,12 @@ export default function ComposePage() {
     const timer = setTimeout(() => {
       const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
       if (hasDraftContent(draft)) {
-        saveDraft(draftKey, draft)
+        saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
       }
     }, 1500)
 
     return () => clearTimeout(timer)
-  }, [to, cc, subject, body, encryptionMode, showCc, draftKey])
+  }, [to, cc, subject, body, encryptionMode, showCc, draftKey, treatEncrypted])
 
   // Debounced server save: the first save creates the draft, later saves
   // update it. An encrypted draft is sealed to the sender first; with no
@@ -262,7 +270,7 @@ export default function ComposePage() {
     if (!hasInitializedDraft.current || !serverDraftReady.current || !modeSettled) return
     // Never store a plaintext copy of a reply to encrypted mail before the
     // user has confirmed sending it without encryption.
-    if (originalEncrypted && encryptionMode === 'none' && !plainConfirmed) return
+    if (plainNeedsConfirm) return
     const replacingPlain = encryptionMode !== 'none' && serverCopyPlain.current && serverDraftId.current !== null
     if (!replacingPlain && !hasDraftContent({ to, cc, subject, body, encryptionMode, showCc, savedAt: 0 })) return
 
@@ -446,8 +454,9 @@ export default function ComposePage() {
   const sendWithoutEncryption = () => {
     setEncryptionMode('none')
     // For a reply to encrypted mail, stop at the warning instead of sending.
-    if (originalEncrypted && !plainConfirmed) {
-      setPlainConfirmed(false)
+    // A confirm given for a readable subject in server mode does not cover
+    // sending the whole message in clear.
+    if (treatEncrypted && (encryptionMode !== 'none' || !plainConfirmed)) {
       setModeSettled(true)
       sendMutation.reset()
       return
@@ -706,7 +715,7 @@ export default function ComposePage() {
           </div>
         </div>
 
-        {originalEncrypted && encryptionMode === 'none' && (
+        {treatEncrypted && subjectReadable && (
           <div role="alert" className="mb-4 p-4 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">
             <p className="font-medium text-cloistr-text">
               {forwardId
@@ -716,17 +725,22 @@ export default function ComposePage() {
                   : 'This draft was saved encrypted.'}
             </p>
             <p className="mt-1 text-cloistr-text-muted">
-              Without encryption, the subject, your text and any quoted text travel as ordinary email that mail servers on the way can read.
+              {encryptionMode === 'server'
+                ? 'Server-side encryption protects the text but not the subject: the subject travels as ordinary email that mail servers on the way can read.'
+                : 'Without encryption, the subject, your text and any quoted text travel as ordinary email that mail servers on the way can read.'}
+              {originalPending && ' The original message has not loaded, so Mail treats it as encrypted.'}
             </p>
             {plainConfirmed ? (
-              <p className="mt-2 text-cloistr-text">This message will be sent without encryption.</p>
+              <p className="mt-2 text-cloistr-text">
+                {encryptionMode === 'server' ? 'The subject will be sent readable.' : 'This message will be sent without encryption.'}
+              </p>
             ) : (
               <button
                 type="button"
                 onClick={() => setPlainConfirmed(true)}
                 className="mt-3 min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover transition"
               >
-                Send without encryption anyway
+                {encryptionMode === 'server' ? 'Send with a readable subject anyway' : 'Send without encryption anyway'}
               </button>
             )}
           </div>
