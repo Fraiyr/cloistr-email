@@ -131,3 +131,76 @@ func TestBackfillHoldsItsLockUntilDone(t *testing.T) {
 		t.Errorf("%d rows left without a thread", left)
 	}
 }
+
+// TestThreadActionsLeaveDraftsAndSentAlone: archiving a conversation keeps
+// its draft reply in Drafts, and mark-unread touches only received mail, as
+// mark-read does.
+func TestThreadActionsLeaveDraftsAndSentAlone(t *testing.T) {
+	_, db := threadTestDB(t)
+	ctx := context.Background()
+	mb := makePubkey(0x1d)
+	if _, err := db.EnsureMailbox(ctx, mb); err != nil {
+		t.Fatalf("ensure mailbox: %v", err)
+	}
+	recv := newEmail(mb, "<root@scope.test>", "", "bob@scope.test", "received")
+	if err := db.CreateEmail(ctx, recv); err != nil {
+		t.Fatalf("create received: %v", err)
+	}
+	sent := newEmail(mb, "<sent@scope.test>", "<root@scope.test>", "me@scope.test", "sent")
+	if err := db.CreateEmail(ctx, sent); err != nil {
+		t.Fatalf("create sent: %v", err)
+	}
+	draft := newEmail(mb, "<draft@scope.test>", "<sent@scope.test>", "me@scope.test", "draft")
+	if err := db.CreateEmail(ctx, draft); err != nil {
+		t.Fatalf("create draft: %v", err)
+	}
+	thread := *recv.ThreadID
+	for _, e := range []*Email{sent, draft} {
+		if *e.ThreadID != thread {
+			t.Fatalf("setup: %s not in the thread", e.Direction)
+		}
+	}
+	// Sent mail and drafts carry a read time of their own; mark-unread must not clear it.
+	if _, err := db.db.ExecContext(ctx,
+		`UPDATE emails SET read_at = CURRENT_TIMESTAMP WHERE id = ANY($1::uuid[])`,
+		"{"+recv.ID+","+sent.ID+","+draft.ID+"}"); err != nil {
+		t.Fatalf("set read: %v", err)
+	}
+
+	if err := db.MarkThreadUnread(ctx, mb, thread); err != nil {
+		t.Fatalf("MarkThreadUnread: %v", err)
+	}
+	readAt := func(id string) bool {
+		var r sql.NullTime
+		if err := db.db.QueryRowContext(ctx, `SELECT read_at FROM emails WHERE id = $1`, id).Scan(&r); err != nil {
+			t.Fatalf("read_at: %v", err)
+		}
+		return r.Valid
+	}
+	if readAt(recv.ID) {
+		t.Error("received message still read after mark-unread")
+	}
+	if !readAt(sent.ID) || !readAt(draft.ID) {
+		t.Error("mark-unread cleared read_at on sent mail or a draft")
+	}
+
+	if err := db.ArchiveThread(ctx, mb, thread); err != nil {
+		t.Fatalf("ArchiveThread: %v", err)
+	}
+	folder := func(id string) string {
+		var f string
+		if err := db.db.QueryRowContext(ctx, `SELECT folder FROM emails WHERE id = $1`, id).Scan(&f); err != nil {
+			t.Fatalf("folder: %v", err)
+		}
+		return f
+	}
+	if got := folder(recv.ID); got != "Archive" {
+		t.Errorf("received message folder %q after archive, want Archive", got)
+	}
+	if got := folder(sent.ID); got != "Archive" {
+		t.Errorf("sent message folder %q after archive, want Archive", got)
+	}
+	if got := folder(draft.ID); got != "Drafts" {
+		t.Errorf("draft folder %q after archive, want Drafts", got)
+	}
+}

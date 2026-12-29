@@ -2330,13 +2330,15 @@ func (db *PostgreSQL) ThreadExists(ctx context.Context, mailboxPubkey, threadID 
 	return exists, nil
 }
 
-// MarkThreadUnread clears read_at for all messages in a thread.
+// MarkThreadUnread clears read_at for the received messages of a thread;
+// like MarkThreadRead it leaves sent mail and drafts alone.
 func (db *PostgreSQL) MarkThreadUnread(ctx context.Context, mailboxPubkey, threadID string) error {
 	_, err := db.db.ExecContext(ctx, `
 		UPDATE emails
 		SET read_at = NULL
 		WHERE mailbox_pubkey = $1
 		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND direction = 'received'
 		  AND deleted_at IS NULL
 	`, mailboxPubkey, threadID)
 	if err != nil {
@@ -2345,13 +2347,15 @@ func (db *PostgreSQL) MarkThreadUnread(ctx context.Context, mailboxPubkey, threa
 	return nil
 }
 
-// ArchiveThread moves all messages in a thread to the Archive folder.
+// ArchiveThread moves a thread's messages to the Archive folder. A draft
+// reply stays in Drafts: archiving the conversation must not hide it.
 func (db *PostgreSQL) ArchiveThread(ctx context.Context, mailboxPubkey, threadID string) error {
 	_, err := db.db.ExecContext(ctx, `
 		UPDATE emails
 		SET folder = 'Archive', status = 'archived'
 		WHERE mailbox_pubkey = $1
 		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND direction <> 'draft'
 		  AND deleted_at IS NULL
 	`, mailboxPubkey, threadID)
 	if err != nil {
