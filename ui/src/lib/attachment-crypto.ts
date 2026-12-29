@@ -70,6 +70,16 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return out
 }
 
+/** NIP-44 v2: base64 of a version byte 2, a nonce, the ciphertext and a MAC. */
+function isNip44Payload(s: unknown): boolean {
+  if (typeof s !== 'string' || s.length < 132) return false
+  try {
+    return atob(s).charCodeAt(0) === 2
+  } catch {
+    return false
+  }
+}
+
 const utf8 = new TextEncoder()
 const fromUtf8 = new TextDecoder()
 
@@ -89,6 +99,11 @@ export async function wrapContentKey(
   // remote (NIP-46) signer costs one round of latency, not one per person.
   const people = [...new Set([...recipientPubkeys, sender])]
   const wrapped = await Promise.all(people.map((pk) => wrapKeyForRecipient(key, subject, pk, signer as SignerInterface)))
+  // Some signers answer an encrypt call with something else (an error text, the
+  // older NIP-04 form). Stop here, in words the user can act on.
+  if (!wrapped.every(isNip44Payload)) {
+    throw new Error('Your signer did not encrypt this message (it does not support NIP-44 v2). Nothing was sent.')
+  }
   return Object.fromEntries(people.map((pk, i) => [pk, wrapped[i]]))
 }
 
