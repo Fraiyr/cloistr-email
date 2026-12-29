@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/google/uuid"
+	"html"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -14,11 +14,14 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 	"go.uber.org/zap"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 // InboundProcessor handles incoming email messages
@@ -106,17 +109,7 @@ func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []
 			zap.String("reason", verifyResult.Reason))
 	}
 
-	// Store the message for each recipient
-	for _, recipient := range to {
-		if err := p.storeForRecipient(ctx, parsed, recipient, verifyResult); err != nil {
-			p.logger.Error("Failed to store message for recipient",
-				zap.String("recipient", recipient),
-				zap.Error(err))
-			// Continue with other recipients
-		}
-	}
-
-	return nil
+	return p.deliver(ctx, parsed, to, verifyResult)
 }
 
 // ValidateRecipient implements transport.RecipientValidator.
@@ -128,7 +121,7 @@ func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []
 func (p *InboundProcessor) ValidateRecipient(ctx context.Context, address string) error {
 	pubkey, err := p.resolveRecipientPubkey(ctx, address)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", transport.ErrRecipientLookup, err)
 	}
 	if pubkey == "" {
 		return fmt.Errorf("no such recipient: %s", address)
@@ -228,8 +221,8 @@ type ParsedMessage struct {
 	NostrPubkey  string
 	NostrSig     string
 	NostrHeaders []string
-	IsEncrypted  bool
-	Algorithm    string
+	IsEncrypted  bool   // the text is ciphertext for the reader's key
+	EncryptedBy  string // key that encrypted it
 
 	// References for threading
 	InReplyTo  string
@@ -318,19 +311,23 @@ func (p *InboundProcessor) parseMessage(data []byte) (*ParsedMessage, error) {
 	}
 
 	// Check for encryption
-	if algo := msg.Header.Get("X-Nostr-Encryption"); algo != "" {
-		parsed.IsEncrypted = true
-		parsed.Algorithm = algo
-	}
+	parsed.IsEncrypted = strings.TrimSpace(msg.Header.Get(encryption.HeaderNostrEncrypted)) == "true"
+	parsed.EncryptedBy = strings.TrimSpace(msg.Header.Get(encryption.HeaderNostrSender))
 
 	// Parse body
 	if err := p.parseBody(msg, parsed); err != nil {
 		p.logger.Warn("Failed to parse message body", zap.Error(err))
-		// Try to use body as-is
-		body, _ := io.ReadAll(msg.Body)
-		parsed.Body = string(body)
+		// A damaged message (cut off, or without its closing boundary) keeps the
+		// parts read so far. With nothing readable, show the raw body.
+		if parsed.Body == "" && parsed.HTMLBody == "" && len(parsed.Attachments) == 0 {
+			if again, err := mail.ReadMessage(bytes.NewReader(data)); err == nil {
+				body, _ := io.ReadAll(again.Body)
+				parsed.Body = string(body)
+			}
+		}
 	}
 
+	parsed.markClientEncrypted()
 	return parsed, nil
 }
 
@@ -350,7 +347,7 @@ func (p *InboundProcessor) parseBody(msg *mail.Message, parsed *ParsedMessage) e
 	}
 
 	if strings.HasPrefix(mediaType, "multipart/") {
-		return p.parseMultipart(msg.Body, params["boundary"], parsed)
+		return p.parseMultipart(msg.Body, mediaType, params["boundary"], parsed)
 	}
 
 	// Simple message. Decoded like a multipart part: a single-part body is
@@ -361,7 +358,21 @@ func (p *InboundProcessor) parseBody(msg *mail.Message, parsed *ParsedMessage) e
 	if err != nil {
 		return err
 	}
-	body := decodeCharset(decodeTransferEncoding(raw, msg.Header.Get("Content-Transfer-Encoding")), params["charset"])
+	decoded := decodeTransferEncoding(raw, msg.Header.Get("Content-Transfer-Encoding"))
+	if !strings.HasPrefix(mediaType, "text/") && !parsed.IsEncrypted {
+		// The whole message is one file, as scanners and fax gateways send.
+		_, dispParams, _ := mime.ParseMediaType(msg.Header.Get("Content-Disposition"))
+		name := dispParams["filename"]
+		if name == "" {
+			name = params["name"]
+		}
+		if name == "" {
+			name = defaultAttachmentName(mediaType, 1)
+		}
+		parsed.Attachments = append(parsed.Attachments, ParsedAttachment{Filename: name, ContentType: mediaType, Data: decoded})
+		return nil
+	}
+	body := decodeCharset(decoded, params["charset"])
 
 	if strings.HasPrefix(mediaType, "text/html") {
 		parsed.HTMLBody = string(body)
@@ -373,7 +384,7 @@ func (p *InboundProcessor) parseBody(msg *mail.Message, parsed *ParsedMessage) e
 }
 
 // parseMultipart parses a multipart message
-func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parsed *ParsedMessage) error {
+func (p *InboundProcessor) parseMultipart(body io.Reader, multipartType, boundary string, parsed *ParsedMessage) error {
 	mr := multipart.NewReader(body, boundary)
 
 	for {
@@ -386,11 +397,14 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 		}
 
 		contentType := part.Header.Get("Content-Type")
+		if contentType == "" {
+			contentType = "text/plain" // RFC 2046 5.1
+		}
 		mediaType, params, _ := mime.ParseMediaType(contentType)
 
 		if strings.HasPrefix(mediaType, "multipart/") {
 			// Nested multipart
-			if err := p.parseMultipart(part, params["boundary"], parsed); err != nil {
+			if err := p.parseMultipart(part, mediaType, params["boundary"], parsed); err != nil {
 				p.logger.Warn("Failed to parse nested multipart", zap.Error(err))
 			}
 			continue
@@ -398,7 +412,11 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 
 		raw, err := io.ReadAll(part)
 		if err != nil {
-			continue
+			// The message was cut off inside this part: keep what arrived.
+			p.logger.Warn("Message part is incomplete", zap.Int("bytes", len(raw)), zap.Error(err))
+			if len(raw) == 0 {
+				continue
+			}
 		}
 
 		// Decode Content-Transfer-Encoding. This was previously skipped, so
@@ -422,12 +440,9 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 
 		if !isAttachment {
 			text := string(decodeCharset(data, params["charset"]))
-			if strings.HasPrefix(mediaType, "text/plain") && parsed.Body == "" {
-				parsed.Body = text
-			} else if strings.HasPrefix(mediaType, "text/html") && parsed.HTMLBody == "" {
-				parsed.HTMLBody = text
+			if parsed.addText(mediaType, multipartType, text) {
+				continue
 			}
-			continue
 		}
 
 		if filename == "" {
@@ -448,21 +463,78 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 	return nil
 }
 
-// decodeCharset converts a decoded text body to UTF-8. Bodies are stored and
-// shown as UTF-8; ISO-8859-1 (Latin-1, and US-ASCII as its subset) maps byte
-// for byte to the first 256 code points, so it converts without a charset
-// library. Anything else is returned as is.
-func decodeCharset(b []byte, charset string) []byte {
-	switch strings.ToLower(strings.TrimSpace(charset)) {
-	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "l1":
-		r := make([]rune, len(b))
-		for i, c := range b {
-			r[i] = rune(c)
-		}
-		return []byte(string(r))
+// addText adds an inline text part to the message, and reports whether it did.
+//
+// In multipart/alternative the parts are versions of one text, so one of each
+// kind is enough. Anywhere else each part is text of its own (a mailing list's
+// footer, writing after an attachment) and is added to what came before.
+// Encrypted text cannot be added to without breaking it: a further part is left
+// for the caller to keep as an attachment.
+func (m *ParsedMessage) addText(mediaType, multipartType, text string) bool {
+	isHTML := strings.HasPrefix(mediaType, "text/html")
+	have := &m.Body
+	if isHTML {
+		have = &m.HTMLBody
+	}
+	switch {
+	case *have == "":
+		*have = text
+	case multipartType == "multipart/alternative" || strings.TrimSpace(text) == "":
+	case m.IsEncrypted:
+		return false
+	case isHTML:
+		m.HTMLBody += "<hr>" + text
 	default:
+		m.Body += "\n\n" + text
+		if m.HTMLBody != "" {
+			// The formatted view must not hide it.
+			m.HTMLBody += `<hr><div style="white-space:pre-wrap">` + html.EscapeString(text) + "</div>"
+		}
+	}
+	return true
+}
+
+// decodeCharset converts a decoded text body to UTF-8 from the charset the
+// sender declared. An unknown or missing charset is left alone; storableText
+// deals with whatever is still not UTF-8.
+func decodeCharset(b []byte, charset string) []byte {
+	// ASCII is UTF-8 already, and senders label real UTF-8 as ASCII too.
+	if l := strings.ToLower(strings.TrimSpace(charset)); (l == "us-ascii" || l == "ascii") && utf8.Valid(b) {
 		return b
 	}
+	r, err := charsetReader(charset, bytes.NewReader(b))
+	if err != nil {
+		return b
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		return b
+	}
+	return out
+}
+
+// charsetReader decodes any charset mail or the web uses to UTF-8. Following
+// the web's rule, "iso-8859-1" is read as windows-1252, its superset, which is
+// what senders who declare it almost always mean.
+func charsetReader(charset string, r io.Reader) (io.Reader, error) {
+	enc, err := htmlindex.Get(charset)
+	if err != nil {
+		return nil, fmt.Errorf("unknown charset %q: %w", charset, err)
+	}
+	if enc == encoding.Replacement {
+		// Charsets the web refuses to decode: everything becomes one U+FFFD.
+		return nil, fmt.Errorf("unsupported charset %q", charset)
+	}
+	return enc.NewDecoder().Reader(r), nil
+}
+
+// maxSenderKeyLen is the width of emails.sender_npub.
+const maxSenderKeyLen = 128
+
+// storableText makes any received text acceptable to PostgreSQL, which refuses
+// NUL and invalid UTF-8, and would refuse the whole message with it.
+func storableText(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
 // decodeTransferEncoding decodes a MIME part body per its
@@ -528,41 +600,50 @@ func receivedRecord(
 ) *storage.Email {
 	email := &storage.Email{
 		MailboxPubkey: pubkey,
-		FromAddress:   parsed.From,
+		FromAddress:   storableText(parsed.From),
 		ToAddress:     recipient,
-		Subject:       parsed.Subject,
-		Body:          parsed.Body,
+		Subject:       storableText(parsed.Subject),
+		Body:          storableText(parsed.Body),
 		Direction:     "received",
 		Status:        "active",
 		Folder:        "INBOX",
 	}
 
 	if parsed.MessageID != "" {
-		email.MessageID = &parsed.MessageID
+		id := storableText(parsed.MessageID)
+		email.MessageID = &id
 	}
-	if parsed.InReplyTo != "" {
-		email.InReplyTo = &parsed.InReplyTo
+	if parsed.InReplyTo != "" && len(parsed.InReplyTo) <= maxMessageIDLen { // the column is indexed
+		id := storableText(parsed.InReplyTo)
+		email.InReplyTo = &id
 	}
 	if len(parsed.References) > 0 {
-		refs := strings.Join(parsed.References, " ")
+		refs := storableText(strings.Join(parsed.References, " "))
 		email.References = &refs
 	}
 
 	if parsed.HTMLBody != "" {
-		email.HTMLBody = &parsed.HTMLBody
+		htmlBody := storableText(parsed.HTMLBody)
+		email.HTMLBody = &htmlBody
 	}
 
 	if len(parsed.CC) > 0 {
-		cc := strings.Join(parsed.CC, ", ")
+		cc := storableText(strings.Join(parsed.CC, ", "))
 		email.CC = &cc
 	}
 
-	if parsed.NostrPubkey != "" {
-		email.SenderNpub = &parsed.NostrPubkey
+	// sender_npub is a key; a header that cannot be one is not kept (the
+	// column would refuse it and the message with it).
+	if parsed.NostrPubkey != "" && len(parsed.NostrPubkey) <= maxSenderKeyLen {
+		key := storableText(parsed.NostrPubkey)
+		email.SenderNpub = &key
 	}
 
 	if parsed.IsEncrypted {
+		mode := string(encryption.ModeClientSide)
 		email.IsEncrypted = true
+		email.EncryptionMode = &mode
+		email.SenderNpub = &parsed.EncryptedBy // needed to open it
 	}
 
 	// Set verification status
@@ -571,7 +652,8 @@ func receivedRecord(
 		email.NostrVerified = verifyResult.Valid
 		nostrVerified = verifyResult.Valid
 		if verifyResult.Reason != "" {
-			email.NostrVerificationError = &verifyResult.Reason
+			reason := storableText(verifyResult.Reason)
+			email.NostrVerificationError = &reason
 		}
 		if verifyResult.Valid {
 			now := time.Now()
@@ -596,7 +678,7 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 		return err
 	}
 	if pubkey == "" {
-		return fmt.Errorf("no such recipient: %s", recipient)
+		return fmt.Errorf("%w: %s", errNoSuchRecipient, recipient)
 	}
 
 	// The mailbox is created on first delivery — the addresses table already
@@ -612,12 +694,24 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 
 	email := receivedRecord(parsed, recipient, pubkey, verifyResult, spfResult, dkimResult)
 
-	// Create the email
-	if err := p.db.CreateEmail(ctx, email); err != nil {
-		return fmt.Errorf("failed to store email: %w", err)
+	id, delivered, err := p.chooseMessageID(ctx, email, parsed)
+	if err != nil {
+		return fmt.Errorf("check for an earlier copy: %w", err)
 	}
+	if delivered {
+		// A sender's retry, or two aliases of one mailbox.
+		p.logger.Info("Message already in this mailbox", zap.String("recipient", recipient))
+		return nil
+	}
+	email.MessageID = &id
 
-	p.storeAttachments(ctx, email.ID, pubkey, parsed.Attachments)
+	atts, err := p.uploadAttachments(ctx, parsed.Attachments)
+	if err != nil {
+		return err
+	}
+	if err := p.storeWithAttachments(ctx, email, atts); err != nil {
+		return err
+	}
 
 	p.logger.Info("Stored inbound email",
 		zap.String("id", email.ID),
@@ -629,57 +723,6 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 		zap.Bool("nostr_verified", email.NostrVerified))
 
 	return nil
-}
-
-// storeAttachments persists each parsed attachment against a stored email.
-//
-// Best-effort by design: the message itself is ALREADY committed, so returning
-// an error here would fail a delivery that in fact succeeded, and the sending
-// server would retry — duplicating the mail in the user's inbox.
-//
-// The row is written even when the blob upload fails or no uploader is
-// configured. A visible attachment that cannot be downloaded is a bad outcome;
-// an attachment the recipient is never told about is a worse one, because the
-// user cannot know to ask the sender to resend.
-func (p *InboundProcessor) storeAttachments(ctx context.Context, emailID, recipientPubkey string, atts []ParsedAttachment) {
-	for _, att := range atts {
-		size := int64(len(att.Data))
-		contentType := att.ContentType
-		record := &storage.Attachment{
-			// The id is fixed before upload: the sealed key is bound to it.
-			ID:          uuid.New().String(),
-			EmailID:     emailID,
-			Filename:    att.Filename,
-			ContentType: &contentType,
-			SizeBytes:   &size,
-		}
-
-		// Filenames are user content: logs name the row id and size instead.
-		if p.uploader == nil {
-			p.logger.Warn("No attachment uploader configured; storing metadata only",
-				zap.String("email_id", emailID), zap.String("attachment_id", record.ID), zap.Int64("size_bytes", size))
-		} else if blob, err := p.uploader.UploadFor(ctx, record.ID, att.Data); err != nil {
-			p.logger.Warn("Failed to store inbound attachment blob",
-				zap.String("email_id", emailID),
-				zap.String("attachment_id", record.ID),
-				zap.Int64("size_bytes", size),
-				zap.Error(err))
-		} else {
-			record.BlossomSHA256 = &blob.SHA256
-			record.BlobKey = &blob.Key
-			if blob.URL != "" {
-				record.BlossomURL = &blob.URL
-			}
-		}
-
-		if err := p.db.CreateAttachment(ctx, record); err != nil {
-			p.logger.Warn("Failed to record inbound attachment",
-				zap.String("email_id", emailID),
-				zap.String("attachment_id", record.ID),
-				zap.Int64("size_bytes", size),
-				zap.Error(err))
-		}
-	}
 }
 
 // parseAddressList parses a comma-separated list of email addresses
@@ -706,7 +749,7 @@ func parseAddressList(header string) []string {
 
 // decodeHeader decodes RFC 2047 encoded headers
 func decodeHeader(header string) string {
-	dec := new(mime.WordDecoder)
+	dec := &mime.WordDecoder{CharsetReader: charsetReader}
 	decoded, err := dec.DecodeHeader(header)
 	if err != nil {
 		return header

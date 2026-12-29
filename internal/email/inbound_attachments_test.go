@@ -82,7 +82,7 @@ func TestParseMultipartExtractsAttachments(t *testing.T) {
 
 	parsed := &ParsedMessage{}
 	p := newTestProcessor()
-	if err := p.parseMultipart(bytes.NewReader([]byte(body)), "BOUND", parsed); err != nil {
+	if err := p.parseMultipart(bytes.NewReader([]byte(body)), "multipart/mixed", "BOUND", parsed); err != nil {
 		t.Fatalf("parseMultipart returned error: %v", err)
 	}
 
@@ -126,7 +126,7 @@ func TestParseMultipartTextAttachmentIsNotBody(t *testing.T) {
 	}, "\r\n")
 
 	parsed := &ParsedMessage{}
-	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "B", parsed); err != nil {
+	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "multipart/mixed", "B", parsed); err != nil {
 		t.Fatalf("parseMultipart returned error: %v", err)
 	}
 
@@ -161,7 +161,7 @@ func TestParseMultipartInlineImage(t *testing.T) {
 	}, "\r\n")
 
 	parsed := &ParsedMessage{}
-	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "R", parsed); err != nil {
+	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "multipart/mixed", "R", parsed); err != nil {
 		t.Fatalf("parseMultipart returned error: %v", err)
 	}
 
@@ -211,7 +211,7 @@ func TestParseMultipartNestedAttachment(t *testing.T) {
 	}, "\r\n")
 
 	parsed := &ParsedMessage{}
-	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "OUTER", parsed); err != nil {
+	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "multipart/mixed", "OUTER", parsed); err != nil {
 		t.Fatalf("parseMultipart returned error: %v", err)
 	}
 
@@ -242,7 +242,7 @@ func TestParseMultipartNameFallback(t *testing.T) {
 	}, "\r\n")
 
 	parsed := &ParsedMessage{}
-	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "B", parsed); err != nil {
+	if err := newTestProcessor().parseMultipart(bytes.NewReader([]byte(body)), "multipart/mixed", "B", parsed); err != nil {
 		t.Fatalf("parseMultipart returned error: %v", err)
 	}
 	if len(parsed.Attachments) != 1 || parsed.Attachments[0].Filename != "data.bin" {

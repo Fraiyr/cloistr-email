@@ -72,6 +72,7 @@ beforeEach(() => {
   canSeal = true
   recipientHasKey = false
   localStorage.clear()
+  sessionStorage.clear()
 })
 afterEach(cleanup)
 

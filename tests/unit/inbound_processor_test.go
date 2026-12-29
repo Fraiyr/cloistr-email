@@ -93,7 +93,7 @@ To: bob@cloistr.xyz
 Subject: Encrypted Email
 Date: Tue, 18 Feb 2026 12:00:00 +0000
 Message-ID: <encrypted123@cloistr.xyz>
-X-Nostr-Encryption: nip44
+X-Nostr-Encrypted: true
 X-Nostr-Pubkey: abc123def456789012345678901234567890123456789012345678901234
 Content-Type: text/plain; charset=utf-8
 
@@ -101,7 +101,7 @@ BASE64ENCRYPTEDCONTENT==
 `)
 
 	// Verify encryption header is present
-	assert.Contains(t, string(rawEmail), "X-Nostr-Encryption: nip44")
+	assert.Contains(t, string(rawEmail), "X-Nostr-Encrypted: true")
 }
 
 func TestMultipartEmail(t *testing.T) {

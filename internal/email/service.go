@@ -500,6 +500,7 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 	if email.MailboxPubkey != userNpub {
 		return nil, fmt.Errorf("access denied")
 	}
+	email = asReceived(email)
 
 	// Get sender pubkey from nullable field
 	senderPubkey := ""
@@ -681,6 +682,9 @@ func (s *Service) ListEmails(ctx context.Context, userNpub string, filter *stora
 	emails, total, err := s.db.ListEmails(ctx, userNpub, filter, opts)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list emails: %w", err)
+	}
+	for i := range emails {
+		emails[i] = asReceived(emails[i])
 	}
 
 	return emails, total, nil
@@ -957,6 +961,13 @@ func (s *Service) GetAttachment(ctx context.Context, userNpub, emailID, attachme
 		data, err := s.sealer.Open(*att.BlobKey, blob, att.ID)
 		if err != nil {
 			return nil, fmt.Errorf("attachment cannot be opened: %w", err)
+		}
+		if encryption.IsEncryptedAttachment(data) {
+			// The sender encrypted the file for the reader before it was sealed
+			// here: the browser opens the rest, and finds the real name inside.
+			res.RequiresClientDecryption = true
+			res.Ciphertext = string(data)
+			return res, nil
 		}
 		res.Data = data
 		return res, nil

@@ -47,6 +47,17 @@ describe('Layout session handling', () => {
 
   const serverCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/v1/auth/logout'))
 
+  it('sign-out removes every saved draft from this browser', () => {
+    localStorage.setItem('email_draft_compose', '{"v":1,"draft":{}}')
+    sessionStorage.setItem('email_draft_reply_x', '{"v":1,"draft":{}}')
+    localStorage.setItem('email_signature', 'sig')
+    fetchMock.mockResolvedValue(new Response('{}'))
+    captured.onLogout()
+    expect(localStorage.getItem('email_draft_compose')).toBeNull()
+    expect(sessionStorage.getItem('email_draft_reply_x')).toBeNull()
+    expect(localStorage.getItem('email_signature')).toBe('sig')
+  })
+
   it('sends the current token to the server, then clears the page', () => {
     localStorage.setItem('access_token', 'tok')
     fetchMock.mockResolvedValue(new Response('{}'))
