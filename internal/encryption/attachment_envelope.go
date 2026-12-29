@@ -97,6 +97,19 @@ func BodyKeyHolders(s string) (map[string]bool, bool) {
 	return keyHolders(env.Keys), true
 }
 
+// BodySender returns the pubkey that sealed a client-encrypted body envelope,
+// and false if s is not one.
+func BodySender(s string) (string, bool) {
+	if !IsEncryptedBody(s) {
+		return "", false
+	}
+	var env encryptedBodyV1
+	if err := json.Unmarshal([]byte(s), &env); err != nil {
+		return "", false
+	}
+	return env.Sender, true
+}
+
 // AttachmentKeyHolders is BodyKeyHolders for an attachment envelope.
 func AttachmentKeyHolders(b []byte) (map[string]bool, bool) {
 	if !IsEncryptedAttachment(b) {
