@@ -28,9 +28,22 @@ below.
 
 ### Data: a thread id per message
 
-Migration 015 adds `emails.thread_id TEXT` and an index on
-`(mailbox_pubkey, thread_id, created_at)`. Reversible: the down migration
-drops the column and index; no existing column changes.
+Migration 015 adds, all nullable, none changing an existing column:
+
+- `thread_id UUID`: an opaque id made by the server. It never contains
+  sender text, so it is safe in a URL path and a log line. Index
+  `(mailbox_pubkey, thread_id, created_at)`.
+- `message_id_norm TEXT`: the normalised Message-ID. Index
+  `(mailbox_pubkey, message_id_norm)`. A plain index on `message_id` would
+  not serve lookups by normalised id, so the normalised value is stored.
+- `ref_ids_norm TEXT[]`: the normalised In-Reply-To plus References ids.
+  GIN index on it, for "which rows name this id as a parent" (late parent).
+- `sender_check TEXT` (see "Sender checks" below).
+
+Reversible: the down migration drops the four columns and their indexes.
+The query plans for the parent lookup and the late-parent lookup are
+checked with `EXPLAIN ANALYZE` on a test mailbox of 100,000 messages before
+merge; both must use their index.
 
 Message-IDs are compared normalised: whitespace trimmed and every leading
 `<` and trailing `>` removed, so `<id@host>`, `<<id@host>>` and `id@host`
@@ -40,17 +53,21 @@ existing conversations together, and nothing stored is rewritten. A helper
 `normMessageID` in `internal/storage` does this in Go; the backfill and any
 SQL comparison use the same rule (`btrim(x, '<> ')` per id).
 
-On insert (`CreateEmail`, both directions), inside the same transaction:
+On insert (`CreateEmail`, both directions), in one transaction that first
+takes `pg_advisory_xact_lock` on the mailbox (so two replicas storing two
+messages of one mailbox at the same moment thread them one after the
+other, never both as new threads):
 
-1. Collect the parent IDs: the normalised `in_reply_to` and every ID in
-   `references_header`.
-2. If any row in the same mailbox has a normalised `message_id` in that set,
+1. Collect the parent ids: `ref_ids_norm`.
+2. If any row in the same mailbox has a `message_id_norm` in that set,
    take the `thread_id` of the most recent such row.
-3. Otherwise `thread_id` = this row's own normalised `message_id`, or its
-   row id when it has none.
-4. Children that arrived before their parent: rows in the mailbox whose
-   `in_reply_to` equals this message's id and whose `thread_id` is their own
-   id are moved to this thread.
+3. Otherwise a new `thread_id` (random UUID).
+4. Late parent: find rows in the mailbox whose `ref_ids_norm` contains this
+   message's `message_id_norm`. For each distinct `thread_id` they carry
+   (other than the one chosen above), move EVERY row carrying that
+   `thread_id` to this message's thread. Example: C arrives without its
+   parent P and starts thread T1; G replies to C and joins T1; P arrives
+   and finds C names it; all of T1 (C and G) moves to P's thread.
 
 Grouping is per mailbox, never across users. Subject is never used to group
 (non-goal; unrelated "Hello" mails would merge).
@@ -73,10 +90,38 @@ message pass as one of the participants:
 - Reply all uses the parent's addresses, so a newcomer is included only
   when the user replies to the newcomer's own message, and the recipients
   are shown before sending.
+- Limit: a forged From that copies a real participant is NOT marked new.
+  The sender check below is what catches it.
+
+### Sender checks
+
+Today the page shows "Verified sender" when the Nostr match passes and
+nothing at all otherwise. SPF and DKIM run at receipt
+(`internal/transport/inbound.go`) but their results are not stored, and
+DMARC is not evaluated. A message whose checks failed looks the same as one
+never checked.
+
+`sender_check` is set at receipt from what the server already computes:
+
+| Value | When | Shown on the message and in the conversation |
+|---|---|---|
+| `nostr` | Nostr signature matches the From address | "Verified sender" (as today) |
+| `domain` | DKIM passes for the From domain, or SPF passes for it | nothing extra |
+| `failed` | SPF fails or DKIM fails for the From domain, and no Nostr match | warning: "We could not confirm this message came from <address>." |
+| `none` | no check gave a result (no DKIM, SPF none or neutral) | quiet note: "Sender not verified" |
+| NULL | stored before this change | quiet note: "Sender not verified" |
+
+The conversation page uses the same header component as the message page,
+so every badge and warning the message page shows is shown on that message
+in the conversation, expanded or collapsed (collapsed lines show the
+warning as an icon with the same text for screen readers). Nothing is
+hidden by collapsing. DMARC evaluation is not added here.
 
 Existing rows: a backfill pass on start (`BackfillThreads`, idempotent,
-rows with `thread_id IS NULL`, oldest first, batches of 500) applies the same
-rule. Until it finishes, reads use `COALESCE(thread_id, id)`, so an
+rows with `thread_id IS NULL`, oldest first, batches of 500) fills
+`message_id_norm` and `ref_ids_norm` and applies the same rule. Only one
+replica runs it at a time: it holds a session advisory lock for the whole
+pass and a replica that cannot get the lock skips it. Until it finishes, reads use `COALESCE(thread_id, id)`, so an
 unfilled row is a conversation of one, which is what users see today.
 
 ### API
@@ -87,6 +132,8 @@ unfilled row is a conversation of one, which is what users see today.
   mailbox's thread, sent included), `unread_count`, and `participants`
   (distinct senders, newest first, at most 3). Paging and sort are by the
   newest message. Without `group=thread` the list is unchanged.
+- `{thread_id}` in a path is a UUID; anything else is a 404 before any
+  lookup. The UI builds the path with `encodeURIComponent` all the same.
 - `GET /api/v2/email/thread/{thread_id}` returns every message of the thread
   in this mailbox, sent and received, oldest first, in the same shape as
   `GET /email/{id}` minus attachments' content. It marks the received ones
@@ -150,14 +197,22 @@ Built after conversations (order set by cloistr-orchestrator).
 ### Tests
 
 - Storage (real Postgres, `DATABASE_URL`): ids stored as `<<id>>` group with
-  `<id>` and `id`; reply joins the parent's thread;
+  `<id>` and `id`; the P-C-G late-parent case ends with all three in one
+  thread; two messages of one thread stored at the same moment from two
+  connections end in one thread; hostile Message-IDs (slash, percent,
+  quote, spaces, 2000 characters) thread correctly and never appear in a
+  thread_id; backfill under two concurrent callers runs once;
+  reply joins the parent's thread;
   reply by References only joins; child-before-parent is joined when the
   parent arrives; another mailbox with the same Message-ID is not joined;
   backfill gives the same result as insert-time threading.
 - API: `group=thread` counts and unread counts; thread endpoint order and
   read marking; peek leaves unread.
 - API: a received message from an address new to the thread is flagged;
-  one from an earlier participant is not.
+  one from an earlier participant is not. A non-UUID thread id (including
+  `..%2F`, quotes, 2000 characters) is a 404.
+- UI: a message with `sender_check=failed` shows the warning on the message
+  page and in the conversation, collapsed and expanded.
 - Trash: deleted mail lists; restore returns it to its folder; delete
   forever removes row and blobs and refuses mail not in Trash; another
   mailbox's Trash is never visible.
