@@ -470,18 +470,22 @@ export default function EmailPage() {
                     <span className="text-lg leading-none">📎</span>
                     <div className="min-w-0">
                       <div className="font-medium truncate max-w-[160px]">{att.filename}</div>
-                      {att.content_type && (
+                      {att.missing ? (
+                        <div className="text-xs text-cloistr-text max-w-[260px]">
+                          This file could not be saved and is missing. If someone sent it to you, ask them to send it again.
+                        </div>
+                      ) : att.content_type && (
                         <div className="text-xs text-cloistr-text-muted">{att.content_type}</div>
                       )}
                     </div>
-                    <button
+                    {!att.missing && <button
                       onClick={() => handleDownloadAttachment(att.attachment_id, att.filename)}
                       className="min-h-[44px] min-w-[44px] flex items-center justify-center text-cloistr-primary hover:text-cloistr-primary-hover transition"
                       aria-label={`Download ${att.filename}`}
                       title="Download"
                     >
                       ⬇
-                    </button>
+                    </button>}
                   </div>
                 ))}
               </div>

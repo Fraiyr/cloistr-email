@@ -460,6 +460,46 @@ func isDuplicateMessage(err error) bool {
 		pqErr.Constraint == "emails_mailbox_direction_message_id_key"
 }
 
+// IsRefusedData reports whether PostgreSQL refused the data itself (class 22,
+// data exception, or 54, a size limit), so the same write can never succeed.
+func IsRefusedData(err error) bool {
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) {
+		return false
+	}
+	class := pqErr.Code.Class()
+	return class == "22" || class == "54"
+}
+
+// FindReceivedByMessageID returns the received message holding messageID in the
+// mailbox, or nil. Deleted messages count: they still hold the ID, and a
+// sender's retry must not bring one back. Only the fields that tell two
+// messages apart are filled in.
+func (db *PostgreSQL) FindReceivedByMessageID(ctx context.Context, mailboxPubkey, messageID string) (*Email, error) {
+	e := &Email{MailboxPubkey: mailboxPubkey, MessageID: &messageID, Direction: "received"}
+	err := db.db.QueryRowContext(ctx, `
+		SELECT id, from_address, COALESCE(subject, ''), COALESCE(body, ''), html_body
+		FROM emails
+		WHERE mailbox_pubkey = $1 AND direction = 'received' AND message_id = $2
+	`, mailboxPubkey, messageID).Scan(&e.ID, &e.FromAddress, &e.Subject, &e.Body, &e.HTMLBody)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up message id: %w", err)
+	}
+	return e, nil
+}
+
+// DiscardEmail removes a message that could not be stored completely, with its
+// attachment rows. Not for user deletes, which go through DeleteEmail.
+func (db *PostgreSQL) DiscardEmail(ctx context.Context, id string) error {
+	if _, err := db.db.ExecContext(ctx, `DELETE FROM emails WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("failed to discard incomplete email: %w", err)
+	}
+	return nil
+}
+
 // CreateEmail creates a new email. It returns ErrDuplicateMessage when the
 // mailbox already has the message.
 func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {

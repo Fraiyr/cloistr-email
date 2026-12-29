@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -110,25 +108,7 @@ func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []
 			zap.String("reason", verifyResult.Reason))
 	}
 
-	// Store the message for each recipient. A failure is returned, not just
-	// logged: the sender drops its copy once we accept, so accepting a message
-	// we did not store loses it. The error is temporary, so the sender retries;
-	// recipients who already have their copy do not get a second one, because a
-	// repeated Message-ID counts as delivered.
-	var failed []error
-	for _, recipient := range to {
-		if err := p.storeForRecipient(ctx, parsed, recipient, verifyResult); err != nil {
-			p.logger.Error("Failed to store message for recipient",
-				zap.String("recipient", recipient),
-				zap.Error(err))
-			failed = append(failed, err)
-		}
-	}
-	if len(failed) > 0 {
-		return fmt.Errorf("not stored for %d of %d recipients: %w", len(failed), len(to), errors.Join(failed...))
-	}
-
-	return nil
+	return p.deliver(ctx, parsed, to, verifyResult)
 }
 
 // ValidateRecipient implements transport.RecipientValidator.
@@ -569,7 +549,7 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 		id := storableText(parsed.MessageID)
 		email.MessageID = &id
 	}
-	if parsed.InReplyTo != "" {
+	if parsed.InReplyTo != "" && len(parsed.InReplyTo) <= maxMessageIDLen { // the column is indexed
 		id := storableText(parsed.InReplyTo)
 		email.InReplyTo = &id
 	}
@@ -624,7 +604,7 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 		return err
 	}
 	if pubkey == "" {
-		return fmt.Errorf("no such recipient: %s", recipient)
+		return fmt.Errorf("%w: %s", errNoSuchRecipient, recipient)
 	}
 
 	// The mailbox is created on first delivery — the addresses table already
@@ -635,17 +615,24 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 
 	email := receivedRecord(parsed, recipient, pubkey, verifyResult)
 
-	// Create the email
-	if err := p.db.CreateEmail(ctx, email); err != nil {
-		if errors.Is(err, storage.ErrDuplicateMessage) {
-			// A sender's retry, or two aliases of one mailbox.
-			p.logger.Info("Message already in this mailbox", zap.String("recipient", recipient))
-			return nil
-		}
-		return fmt.Errorf("failed to store email: %w", err)
+	id, delivered, err := p.chooseMessageID(ctx, email, parsed)
+	if err != nil {
+		return fmt.Errorf("check for an earlier copy: %w", err)
 	}
+	if delivered {
+		// A sender's retry, or two aliases of one mailbox.
+		p.logger.Info("Message already in this mailbox", zap.String("recipient", recipient))
+		return nil
+	}
+	email.MessageID = &id
 
-	p.storeAttachments(ctx, email.ID, pubkey, parsed.Attachments)
+	atts, err := p.uploadAttachments(ctx, parsed.Attachments)
+	if err != nil {
+		return err
+	}
+	if err := p.storeWithAttachments(ctx, email, atts); err != nil {
+		return err
+	}
 
 	p.logger.Info("Stored inbound email",
 		zap.String("id", email.ID),
@@ -657,57 +644,6 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 		zap.Bool("nostr_verified", email.NostrVerified))
 
 	return nil
-}
-
-// storeAttachments persists each parsed attachment against a stored email.
-//
-// Best-effort by design: the message itself is ALREADY committed, so returning
-// an error here would fail a delivery that in fact succeeded, and the sending
-// server would retry — duplicating the mail in the user's inbox.
-//
-// The row is written even when the blob upload fails or no uploader is
-// configured. A visible attachment that cannot be downloaded is a bad outcome;
-// an attachment the recipient is never told about is a worse one, because the
-// user cannot know to ask the sender to resend.
-func (p *InboundProcessor) storeAttachments(ctx context.Context, emailID, recipientPubkey string, atts []ParsedAttachment) {
-	for _, att := range atts {
-		size := int64(len(att.Data))
-		contentType := storableText(att.ContentType)
-		record := &storage.Attachment{
-			// The id is fixed before upload: the sealed key is bound to it.
-			ID:          uuid.New().String(),
-			EmailID:     emailID,
-			Filename:    storableText(att.Filename),
-			ContentType: &contentType,
-			SizeBytes:   &size,
-		}
-
-		// Filenames are user content: logs name the row id and size instead.
-		if p.uploader == nil {
-			p.logger.Warn("No attachment uploader configured; storing metadata only",
-				zap.String("email_id", emailID), zap.String("attachment_id", record.ID), zap.Int64("size_bytes", size))
-		} else if blob, err := p.uploader.UploadFor(ctx, record.ID, att.Data); err != nil {
-			p.logger.Warn("Failed to store inbound attachment blob",
-				zap.String("email_id", emailID),
-				zap.String("attachment_id", record.ID),
-				zap.Int64("size_bytes", size),
-				zap.Error(err))
-		} else {
-			record.BlossomSHA256 = &blob.SHA256
-			record.BlobKey = &blob.Key
-			if blob.URL != "" {
-				record.BlossomURL = &blob.URL
-			}
-		}
-
-		if err := p.db.CreateAttachment(ctx, record); err != nil {
-			p.logger.Warn("Failed to record inbound attachment",
-				zap.String("email_id", emailID),
-				zap.String("attachment_id", record.ID),
-				zap.Int64("size_bytes", size),
-				zap.Error(err))
-		}
-	}
 }
 
 // parseAddressList parses a comma-separated list of email addresses

@@ -242,7 +242,7 @@ func TestE2ESealedAttachments(t *testing.T) {
 	inbound := mkEmail("received")
 	proc := NewInboundProcessor(db, nil, logger)
 	proc.SetAttachmentUploader(NewBlossomAttachmentUploader(svcKey, sealer, servers, 1, logger))
-	proc.storeAttachments(ctx, inbound.ID, me, []ParsedAttachment{{Filename: "payroll.pdf", ContentType: "application/pdf", Data: secretPDF}})
+	recordAttachments(t, db, proc, inbound.ID, []ParsedAttachment{{Filename: "payroll.pdf", ContentType: "application/pdf", Data: secretPDF}})
 	inAtt := onlyAttachment(inbound.ID)
 	assertSealedOnBlossom(inAtt)
 	res, err := svc.GetAttachment(ctx, me, inbound.ID, inAtt.ID)

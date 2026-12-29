@@ -115,6 +115,7 @@ export interface Attachment {
   data_base64?: string       // set when fetched individually
   ciphertext?: string        // set when client-side encrypted
   requires_client_decryption?: boolean
+  missing?: boolean          // the content was never saved; only the name is known
 }
 
 export interface Email {

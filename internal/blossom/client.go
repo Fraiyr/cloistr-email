@@ -32,6 +32,16 @@ const maxBlobSize = 50 << 20 // 50 MiB
 // ErrBlobTooLarge is returned when a server's response exceeds maxBlobSize.
 var ErrBlobTooLarge = fmt.Errorf("blossom: blob exceeds %d bytes", maxBlobSize)
 
+// StatusError is a Blossom server's refusal of an upload.
+type StatusError struct {
+	Code   int
+	Reason string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("upload returned status %d: %s", e.Code, e.Reason)
+}
+
 // hashPattern matches a 64-char lowercase hex sha256 address.
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -150,7 +160,7 @@ func (c *Client) uploadTo(ctx context.Context, server string, data []byte, conte
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("upload returned status %d: %s", resp.StatusCode, readReason(resp))
+		return &StatusError{Code: resp.StatusCode, Reason: readReason(resp)}
 	}
 	return nil
 }
