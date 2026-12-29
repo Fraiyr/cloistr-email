@@ -28,12 +28,21 @@ Owner of every item: cloistr-mail. Order set by cloistr-orchestrator
    backfill (R24-R26). Settled in the build (cloistr-orchestrator,
    2026-12-29, no new signature): for sender_check a pass for the From
    domain wins, so DKIM fail + SPF pass (or the reverse) is `domain`;
-   `failed` only when a check failed and none passed. Tested both ways. Blocked: design signature (cloistr-orchestrator).
+   `failed` only when a check failed and none passed. MR !239.
+   Evidence (pre-merge): `go test -count=1 -race ./...` against
+   postgres:17 with TEST_PG_ADMIN_URL and DATABASE_URL: 17 packages ok,
+   0 top-level FAIL or SKIP. TestComputeSenderCheck covers both overlap
+   directions. TestBackfillHoldsItsLockUntilDone fails on the pooled lock
+   (held 0 of 2532 samples), passes on the branch. Migration review CAUTION,
+   findings fixed or accepted (in the MR). Blocked: CI, review, merge, deploy.
 4. [ ] Conversation API: group=thread list, thread endpoint with
-   new-participant flag, thread actions. Blocked: item 3.
+   new-participant flag, thread actions. MR !239.
+   Evidence (pre-merge): TestStrangerInConversationNewParticipantFlag,
+   TestHostileThreadIDReturns404NotFiveHundred,
+   TestThreadActionsOnAnotherMailboxAre404 pass. Blocked: CI, review, merge.
 5. [ ] Inbox conversation rows and conversation page with reply box,
    full sender addresses, "New in this conversation" mark, Reply all
-   (R24, R25, R27, R29). Blocked: item 4.
+   (R24, R25, R27, R29). Building on the !239 API.
 6. [ ] Live: four-message conversation, mixed encrypted and plain, one row
    with count 4 in both Inboxes (R27). Blocked: item 5, and a client-mode
    test account with a NIP-44 signer.
