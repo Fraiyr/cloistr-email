@@ -35,6 +35,7 @@ const bob = keySigner()
 const sent: SendEmailRequest[] = []
 const draftModes: string[] = []
 let originals: Record<string, unknown> = {}
+let failGet = false
 
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
@@ -67,7 +68,10 @@ vi.mock('../lib/server-draft', async (orig) => ({
 vi.mock('../lib/api', async (orig) => ({
   ...(await orig<typeof import('../lib/api')>()),
   emailAPI: {
-    get: async (id: string) => ({ data: originals[id] ?? null }),
+    get: async (id: string) => {
+      if (failGet) throw new Error('network down')
+      return { data: originals[id] ?? null }
+    },
     send: async (req: SendEmailRequest) => (sent.push(req), { data: { status: 'pending' } }),
     createDraft: async () => ({ data: { id: 'd-new' } }),
     updateDraft: async () => ({ data: {} }),
@@ -113,6 +117,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, 'd1': { id: 'd1' } }
+  failGet = false
   // The user opened and decrypted the original: its protected subject is cached.
   cacheProtectedSubject('orig-enc', 'Salary review')
 })
@@ -192,4 +197,56 @@ describe('saved draft of such a reply', () => {
     fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'edited again' } })
     await waitFor(() => expect(draftModes).toContain('none'), { timeout: 5000 })
   }, 15000)
+})
+
+describe('wider rules', () => {
+  it('original not loaded: a restored plain reply cannot be sent or saved without the confirm', async () => {
+    failGet = true
+    localStorage.setItem(
+      'email_draft_reply_orig-enc',
+      JSON.stringify({ v: 1, draft: { to: 'bob@cloistr.xyz', cc: '', subject: 'Re: Salary review', body: 'old', encryptionMode: 'none', showCc: false, savedAt: 1 } }),
+    )
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(screen.getByPlaceholderText('Email subject')).toHaveProperty('value', 'Re: Salary review'))
+    expect(screen.getByRole('alert').textContent).toMatch(/has not loaded/)
+    const send = screen.getByText('Send') as HTMLButtonElement
+    expect(send.disabled).toBe(true)
+    fireEvent.click(send)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('server mode on a reply to encrypted mail warns that the subject is readable', async () => {
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    await waitFor(() => expect(radio('server').disabled).toBe(false), { timeout: 3000 })
+    fireEvent.click(radio('server'))
+    expect(radio('server').checked).toBe(true)
+    expect(screen.getByRole('alert').textContent).toMatch(/not the subject/)
+    expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Send with a readable subject anyway' })).toBeTruthy()
+  })
+
+  it('a confirm is asked again after any change of mode', async () => {
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'x' } })
+    fireEvent.click(radio('none'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send without encryption anyway' }))
+    expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(false)
+    await waitFor(() => expect(radio('client').disabled).toBe(false), { timeout: 3000 })
+    fireEvent.click(radio('client'))
+    expect(radio('client').checked).toBe(true)
+    fireEvent.click(radio('none'))
+    expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Send without encryption anyway' })).toBeTruthy()
+  })
+
+  it('a reply to encrypted mail is autosaved only to sessionStorage', async () => {
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'private answer' } })
+    await waitFor(() => expect(sessionStorage.getItem('email_draft_reply_orig-enc')).not.toBeNull(), { timeout: 4000 })
+    expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('Salary review')
+    expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('private answer')
+  })
 })
