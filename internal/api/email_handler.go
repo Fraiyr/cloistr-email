@@ -158,9 +158,9 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		case stderrors.Is(err, email.ErrSendSuspended):
 			errors.Forbidden("SEND_SUSPENDED", err.Error()).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientAttachmentNotEncrypted):
-			errors.BadRequest("ATTACHMENT_NOT_ENCRYPTED", err.Error()).WriteResponse(w)
+			errors.BadRequest("ATTACHMENT_NOT_ENCRYPTED", notEncryptedText).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientBodyNotEncrypted):
-			errors.BadRequest("BODY_NOT_ENCRYPTED", err.Error()).WriteResponse(w)
+			errors.BadRequest("BODY_NOT_ENCRYPTED", notEncryptedText).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientBCCUnsupported):
 			errors.BadRequest("CLIENT_MODE_BCC_UNSUPPORTED", err.Error()).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientRecipientKeyMismatch):
@@ -298,6 +298,10 @@ func derefString(s *string) string {
 	}
 	return *s
 }
+
+// notEncryptedText answers a send marked as encrypted whose content is not. The
+// user cannot act on the reason, only on their signer.
+const notEncryptedText = "Your message was not encrypted properly, so it was not sent. Reconnect your signer or reload the page, then try again."
 
 // attachmentList describes a message's attachments, without their content.
 func attachmentList(atts []storage.Attachment) []AttachmentResponseV2 {

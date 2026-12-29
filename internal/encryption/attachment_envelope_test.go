@@ -48,6 +48,27 @@ func marshal(t *testing.T, v any) []byte {
 	return b
 }
 
+// What the browser really makes for a draft or for mail to oneself: sealed to
+// the author alone. Written by ui/src/lib/self-sealed.contract.test.ts.
+func TestSealedToTheAuthorAloneIsAccepted(t *testing.T) {
+	body, err := os.ReadFile("testdata/browser_self_sealed_body.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, ok := BodySender(string(body))
+	holders, isEnvelope := BodyKeyHolders(string(body))
+	if !ok || !isEnvelope || len(holders) != 1 || !holders[sender] {
+		t.Fatalf("refused, or not sealed to the author alone: envelope=%v holders=%v", isEnvelope, holders)
+	}
+	att, err := os.ReadFile("testdata/browser_self_sealed_attachment.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsEncryptedAttachment(att) {
+		t.Fatal("attachment refused")
+	}
+}
+
 func TestIsEncryptedAttachment(t *testing.T) {
 	if !IsEncryptedAttachment(marshal(t, testEnvelope(t))) {
 		t.Fatal("valid envelope refused")
@@ -57,11 +78,10 @@ func TestIsEncryptedAttachment(t *testing.T) {
 	bareNIP44, _ := nip44.Encrypt("aGVsbG8=", ck)
 
 	mutate := map[string]func(map[string]any){
-		"wrong version":        func(e map[string]any) { e["v"] = 2 },
-		"no id":                func(e map[string]any) { e["id"] = "" },
-		"bad sender":           func(e map[string]any) { e["sender"] = "npub1notahexkey" },
-		"no sender envelope":   func(e map[string]any) { delete(e["keys"].(map[string]any), strings.Repeat("a", 64)) },
-		"only sender envelope": func(e map[string]any) { delete(e["keys"].(map[string]any), strings.Repeat("b", 64)) },
+		"wrong version":      func(e map[string]any) { e["v"] = 2 },
+		"no id":              func(e map[string]any) { e["id"] = "" },
+		"bad sender":         func(e map[string]any) { e["sender"] = "npub1notahexkey" },
+		"no sender envelope": func(e map[string]any) { delete(e["keys"].(map[string]any), strings.Repeat("a", 64)) },
 		"key not NIP-44": func(e map[string]any) {
 			e["keys"].(map[string]any)[strings.Repeat("b", 64)] = "plaintext-content-key"
 		},

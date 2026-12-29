@@ -41,8 +41,8 @@ const (
 
 // IsEncryptedAttachment reports whether b has the shape of a client-encrypted
 // attachment: a version-1 envelope whose file and metadata are sealed blobs and
-// whose content key is wrapped (as NIP-44 v2 payloads) to at least one
-// recipient and to the sender. Like IsNIP44Payload it cannot prove the content
+// whose content key is wrapped (as NIP-44 v2 payloads) to the sender and to
+// any recipients. Like IsNIP44Payload it cannot prove the content
 // decrypts; it is the server's check that a client claiming end-to-end
 // encryption sent ciphertext rather than a readable file.
 func IsEncryptedAttachment(b []byte) bool {
@@ -131,13 +131,17 @@ func keyHolders(keys map[string]string) map[string]bool {
 }
 
 // validKeyEnvelopes checks the key-wrapping half shared by both envelopes: an
-// id (the envelope subject), the sender, the sender's own wrapped key plus at
-// least one other, and every wrapped key a NIP-44 v2 payload.
+// id (the envelope subject), the sender, the sender's own wrapped key, and every
+// wrapped key a NIP-44 v2 payload.
+//
+// The sender's key alone is valid: a draft is sealed to its author, and so is
+// mail to oneself. Whether everyone it is SENT to holds a key is a different
+// question, answered per address by checkClientRecipientsCovered.
 func validKeyEnvelopes(id, sender string, keys map[string]string) bool {
 	if id == "" || len(id) > maxEnvelopeIDLen || !isHexPubkey(sender) {
 		return false
 	}
-	if _, ok := keys[sender]; !ok || len(keys) < 2 {
+	if _, ok := keys[sender]; !ok {
 		return false
 	}
 	for pk, wrapped := range keys {
