@@ -50,3 +50,24 @@ Old Trash: after item 7 every message deleted since launch shows in Trash
 and stays until the user empties it. Should Trash empty itself some days
 after deletion? That removes stored mail for good (tier e), so it needs the
 operator's word; the default is no automatic purge.
+
+## Card #612: outside walk of Mail (cloistr-tooling), after the conversations MR
+
+Order from cloistr-orchestrator 2026-12-29: fail-first test for each item, heads go out through the orchestrator.
+
+10. [ ] BLOCKS: a draft cannot be discarded (compose?draft= has no Discard
+    or Delete). After the fix ships, remove the test account's "walk612 mail" drafts.
+    Blocked: conversations MR.
+11. [ ] Inbox not in date order (Oct 20 above Oct 29): check live after
+    !234 deploys; it is expected to be fixed by !234. Blocked: deploy.
+12. [ ] Delete is a browser confirm() with no undo, and one deleted message
+    was not in Trash. Goes with item 7 (Trash).
+13. [ ] Wording: the NIP-46/NIP-07 encryption labels in Compose and
+    Settings; the search operator hint is always on screen; nothing shows
+    the user's own address; the login page says "No passwords to leak"
+    while sign-in is by username and password.
+14. [ ] Layout: message body in monospace (tied to R16 formatted view),
+    two logos in the header, "Inbox" shown three times, Compose twice.
+15. [ ] No notification bell in the header, unlike the other apps.
+    (Walk item 2 goes to Contacts; item 7 is the shared sign-in delay;
+    neither is Mail's.)
