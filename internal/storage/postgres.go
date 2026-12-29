@@ -450,7 +450,18 @@ func (db *PostgreSQL) EnsureMailbox(ctx context.Context, pubkey string) (*Mailbo
 // Email Operations
 // ============================================================================
 
-// CreateEmail creates a new email
+// ErrDuplicateMessage means the mailbox already holds this Message-ID in this
+// direction (migration 013's unique index).
+var ErrDuplicateMessage = errors.New("message already stored in this mailbox")
+
+func isDuplicateMessage(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" &&
+		pqErr.Constraint == "emails_mailbox_direction_message_id_key"
+}
+
+// CreateEmail creates a new email. It returns ErrDuplicateMessage when the
+// mailbox already has the message.
 func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {
 	db.logger.Debug("Creating email",
 		zap.String("from", email.FromAddress),
@@ -496,6 +507,9 @@ func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {
 		email.InReplyTo, email.References,
 	).Scan(&email.CreatedAt, &email.UpdatedAt)
 
+	if isDuplicateMessage(err) {
+		return fmt.Errorf("%w: %w", ErrDuplicateMessage, err)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to create email: %w", err)
 	}

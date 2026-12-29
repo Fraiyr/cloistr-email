@@ -324,6 +324,32 @@ func TestMigration014AddsOnlyBlobKeyOnProduction(t *testing.T) {
 	}
 }
 
+// Migration 016 on production's schema only widens the received-text columns,
+// and applies whether or not an older-numbered migration arrives later.
+func TestMigration016OnlyWidensReceivedTextOnProduction(t *testing.T) {
+	db := freshDB(t)
+	ctx := context.Background()
+	loadFixture(t, db, "testdata/prod_email_schema_20261006.sql")
+	if err := migratorThrough(t, db, "014_attachment_blob_key").Run(ctx); err != nil {
+		t.Fatalf("run through 014 against production schema: %v", err)
+	}
+	before := schemaObjects(t, db)
+	if err := migratorThrough(t, db, "016_widen_received_text").Run(ctx); err != nil {
+		t.Fatalf("run 016 against production schema: %v", err)
+	}
+	removed, added := schemaDiff(before, schemaObjects(t, db))
+	want := []string{
+		"column attachments.content_type text null=YES default=-",
+		"column attachments.filename text null=NO default=-",
+		"column emails.cc text null=YES default=-",
+		"column emails.from_address text null=NO default=-",
+		"column emails.message_id text null=YES default=-",
+	}
+	if len(removed) != len(want) || !slices.Equal(added, want) {
+		t.Fatalf("016 changed more or less than five column types:\nremoved %q\nadded %q", removed, added)
+	}
+}
+
 // The empty-database build must produce the same objects production has: same
 // tables, columns, types, defaults, index and constraint names.
 func TestBaselineMatchesProduction(t *testing.T) {

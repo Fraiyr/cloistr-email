@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"io"
@@ -14,11 +15,14 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 	"go.uber.org/zap"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 // InboundProcessor handles incoming email messages
@@ -106,14 +110,22 @@ func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []
 			zap.String("reason", verifyResult.Reason))
 	}
 
-	// Store the message for each recipient
+	// Store the message for each recipient. A failure is returned, not just
+	// logged: the sender drops its copy once we accept, so accepting a message
+	// we did not store loses it. The error is temporary, so the sender retries;
+	// recipients who already have their copy do not get a second one, because a
+	// repeated Message-ID counts as delivered.
+	var failed []error
 	for _, recipient := range to {
 		if err := p.storeForRecipient(ctx, parsed, recipient, verifyResult); err != nil {
 			p.logger.Error("Failed to store message for recipient",
 				zap.String("recipient", recipient),
 				zap.Error(err))
-			// Continue with other recipients
+			failed = append(failed, err)
 		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("not stored for %d of %d recipients: %w", len(failed), len(to), errors.Join(failed...))
 	}
 
 	return nil
@@ -448,21 +460,47 @@ func (p *InboundProcessor) parseMultipart(body io.Reader, boundary string, parse
 	return nil
 }
 
-// decodeCharset converts a decoded text body to UTF-8. Bodies are stored and
-// shown as UTF-8; ISO-8859-1 (Latin-1, and US-ASCII as its subset) maps byte
-// for byte to the first 256 code points, so it converts without a charset
-// library. Anything else is returned as is.
+// decodeCharset converts a decoded text body to UTF-8 from the charset the
+// sender declared. An unknown or missing charset is left alone; storableText
+// deals with whatever is still not UTF-8.
 func decodeCharset(b []byte, charset string) []byte {
-	switch strings.ToLower(strings.TrimSpace(charset)) {
-	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "l1":
-		r := make([]rune, len(b))
-		for i, c := range b {
-			r[i] = rune(c)
-		}
-		return []byte(string(r))
-	default:
+	// ASCII is UTF-8 already, and senders label real UTF-8 as ASCII too.
+	if l := strings.ToLower(strings.TrimSpace(charset)); (l == "us-ascii" || l == "ascii") && utf8.Valid(b) {
 		return b
 	}
+	r, err := charsetReader(charset, bytes.NewReader(b))
+	if err != nil {
+		return b
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		return b
+	}
+	return out
+}
+
+// charsetReader decodes any charset mail or the web uses to UTF-8. Following
+// the web's rule, "iso-8859-1" is read as windows-1252, its superset, which is
+// what senders who declare it almost always mean.
+func charsetReader(charset string, r io.Reader) (io.Reader, error) {
+	enc, err := htmlindex.Get(charset)
+	if err != nil {
+		return nil, fmt.Errorf("unknown charset %q: %w", charset, err)
+	}
+	if enc == encoding.Replacement {
+		// Charsets the web refuses to decode: everything becomes one U+FFFD.
+		return nil, fmt.Errorf("unsupported charset %q", charset)
+	}
+	return enc.NewDecoder().Reader(r), nil
+}
+
+// maxSenderKeyLen is the width of emails.sender_npub.
+const maxSenderKeyLen = 128
+
+// storableText makes any received text acceptable to PostgreSQL, which refuses
+// NUL and invalid UTF-8, and would refuse the whole message with it.
+func storableText(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
 // decodeTransferEncoding decodes a MIME part body per its
@@ -518,37 +556,43 @@ func defaultAttachmentName(mediaType string, n int) string {
 func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResult *VerificationResult) *storage.Email {
 	email := &storage.Email{
 		MailboxPubkey: pubkey,
-		FromAddress:   parsed.From,
+		FromAddress:   storableText(parsed.From),
 		ToAddress:     recipient,
-		Subject:       parsed.Subject,
-		Body:          parsed.Body,
+		Subject:       storableText(parsed.Subject),
+		Body:          storableText(parsed.Body),
 		Direction:     "received",
 		Status:        "active",
 		Folder:        "INBOX",
 	}
 
 	if parsed.MessageID != "" {
-		email.MessageID = &parsed.MessageID
+		id := storableText(parsed.MessageID)
+		email.MessageID = &id
 	}
 	if parsed.InReplyTo != "" {
-		email.InReplyTo = &parsed.InReplyTo
+		id := storableText(parsed.InReplyTo)
+		email.InReplyTo = &id
 	}
 	if len(parsed.References) > 0 {
-		refs := strings.Join(parsed.References, " ")
+		refs := storableText(strings.Join(parsed.References, " "))
 		email.References = &refs
 	}
 
 	if parsed.HTMLBody != "" {
-		email.HTMLBody = &parsed.HTMLBody
+		html := storableText(parsed.HTMLBody)
+		email.HTMLBody = &html
 	}
 
 	if len(parsed.CC) > 0 {
-		cc := strings.Join(parsed.CC, ", ")
+		cc := storableText(strings.Join(parsed.CC, ", "))
 		email.CC = &cc
 	}
 
-	if parsed.NostrPubkey != "" {
-		email.SenderNpub = &parsed.NostrPubkey
+	// sender_npub is a key; a header that cannot be one is not kept (the
+	// column would refuse it and the message with it).
+	if parsed.NostrPubkey != "" && len(parsed.NostrPubkey) <= maxSenderKeyLen {
+		key := storableText(parsed.NostrPubkey)
+		email.SenderNpub = &key
 	}
 
 	if parsed.IsEncrypted {
@@ -559,7 +603,8 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 	if verifyResult != nil {
 		email.NostrVerified = verifyResult.Valid
 		if verifyResult.Reason != "" {
-			email.NostrVerificationError = &verifyResult.Reason
+			reason := storableText(verifyResult.Reason)
+			email.NostrVerificationError = &reason
 		}
 		if verifyResult.Valid {
 			now := time.Now()
@@ -592,6 +637,11 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 
 	// Create the email
 	if err := p.db.CreateEmail(ctx, email); err != nil {
+		if errors.Is(err, storage.ErrDuplicateMessage) {
+			// A sender's retry, or two aliases of one mailbox.
+			p.logger.Info("Message already in this mailbox", zap.String("recipient", recipient))
+			return nil
+		}
 		return fmt.Errorf("failed to store email: %w", err)
 	}
 
@@ -622,12 +672,12 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 func (p *InboundProcessor) storeAttachments(ctx context.Context, emailID, recipientPubkey string, atts []ParsedAttachment) {
 	for _, att := range atts {
 		size := int64(len(att.Data))
-		contentType := att.ContentType
+		contentType := storableText(att.ContentType)
 		record := &storage.Attachment{
 			// The id is fixed before upload: the sealed key is bound to it.
 			ID:          uuid.New().String(),
 			EmailID:     emailID,
-			Filename:    att.Filename,
+			Filename:    storableText(att.Filename),
 			ContentType: &contentType,
 			SizeBytes:   &size,
 		}
@@ -684,7 +734,7 @@ func parseAddressList(header string) []string {
 
 // decodeHeader decodes RFC 2047 encoded headers
 func decodeHeader(header string) string {
-	dec := new(mime.WordDecoder)
+	dec := &mime.WordDecoder{CharsetReader: charsetReader}
 	decoded, err := dec.DecodeHeader(header)
 	if err != nil {
 		return header
