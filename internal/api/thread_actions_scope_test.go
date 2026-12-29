@@ -73,3 +73,4 @@ func TestThreadActionsOnAnotherMailboxAre404(t *testing.T) {
 		t.Errorf("second DELETE: code %d, want 404", code)
 	}
 }
+

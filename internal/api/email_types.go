@@ -188,6 +188,11 @@ type GetEmailResponseV2 struct {
 	// Nostr signature verification (RFC-002)
 	NostrVerified   bool   `json:"nostr_verified"`
 	NostrVerifiedAt string `json:"nostr_verified_at,omitempty"`
+
+	// Conversation (migration 015). ThreadID opens /email/thread/{id};
+	// SenderCheck is nostr, domain, failed or none, absent for older mail.
+	ThreadID    string `json:"thread_id,omitempty"`
+	SenderCheck string `json:"sender_check,omitempty"`
 }
 
 // EncryptionCapabilityResponse describes a user's encryption capabilities

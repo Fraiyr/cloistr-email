@@ -285,6 +285,8 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		Attachments:              attachments,
 		CreatedAt:                result.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		NostrVerified:            result.NostrVerified,
+		ThreadID:                 result.ThreadID,
+		SenderCheck:              result.SenderCheck,
 	}
 	if result.CC != "" {
 		resp.CC = []string{result.CC}

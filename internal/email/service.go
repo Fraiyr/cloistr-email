@@ -528,6 +528,8 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 
 	result := &GetEmailResult{
 		ID:              email.ID,
+		ThreadID:        derefStr(email.ThreadID),
+		SenderCheck:     derefStr(email.SenderCheck),
 		MessageID:       messageID,
 		InReplyTo:       inReplyTo,
 		References:      references,
@@ -665,6 +667,11 @@ type GetEmailResult struct {
 	// Nostr signature verification (RFC-002)
 	NostrVerified   bool
 	NostrVerifiedAt *time.Time
+
+	// Conversation (migration 015): the thread this message belongs to, and
+	// the receipt-time sender check ("" when stored before 015).
+	ThreadID    string
+	SenderCheck string
 }
 
 // ListEmails retrieves a list of emails for a user
@@ -1383,4 +1390,11 @@ func checkServerModeSendable(req *SendRequest, resolved map[string]string) error
 		return fmt.Errorf("%w (%s)", ErrServerRecipientNoKey, req.To[0])
 	}
 	return nil
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
