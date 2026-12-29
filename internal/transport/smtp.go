@@ -495,6 +495,28 @@ var headerBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 
 func headerSafe(v string) string { return headerBreaks.Replace(v) }
 
+// messageIDs turns In-Reply-To / References input into bare message ids,
+// ready to be wrapped in one pair of angle brackets. Callers pass ids as
+// stored, which may already carry brackets, or several ids in one string.
+// Anything that is not a single id-left@id-right token is dropped, and an id
+// given twice is kept once, first place wins.
+func messageIDs(vs ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range vs {
+		for _, tok := range strings.Fields(headerSafe(v)) {
+			id := strings.Trim(tok, "<>")
+			if id == "" || strings.ContainsAny(id, "<>") || strings.Count(id, "@") != 1 ||
+				strings.HasPrefix(id, "@") || strings.HasSuffix(id, "@") || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func headerSafeList(vs []string) []string {
 	if vs == nil {
 		return nil
@@ -516,9 +538,13 @@ func headerSafeMessage(msg *Message) *Message {
 	m.CCAddresses = headerSafeList(m.CCAddresses)
 	m.BCCAddresses = headerSafeList(m.BCCAddresses)
 	m.Subject = headerSafe(m.Subject)
-	m.InReplyTo = headerSafe(m.InReplyTo)
-	m.References = headerSafeList(m.References)
-	m.MessageID = headerSafe(m.MessageID)
+	inReplyTo := messageIDs(m.InReplyTo)
+	m.InReplyTo = ""
+	if len(inReplyTo) > 0 {
+		m.InReplyTo = inReplyTo[0]
+	}
+	m.References = messageIDs(m.References...)
+	m.MessageID = strings.Trim(strings.TrimSpace(headerSafe(m.MessageID)), "<>")
 	if m.Headers != nil {
 		h := make(map[string]string, len(m.Headers))
 		for k, v := range m.Headers {

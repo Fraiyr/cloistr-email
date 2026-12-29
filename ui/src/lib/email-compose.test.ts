@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { quoteBody, forwardBlock, replySubject, forwardSubject } from './email-compose'
+import { quoteBody, forwardBlock, replySubject, forwardSubject, replyReferences } from './email-compose'
 
 describe('replySubject', () => {
   it('prepends Re: when not already present', () => {
@@ -66,5 +66,17 @@ describe('forwardBlock', () => {
 
   it('handles empty body', () => {
     expect(() => forwardBlock('a@b.com', '2026-01-01', 'S', '')).not.toThrow()
+  })
+})
+
+describe('replyReferences', () => {
+  it('chains the parent References and Message-ID, bare and once each', () => {
+    expect(
+      replyReferences({ message_id: '<p@cloistr.xyz>', references: '<<root@example.com>> <mid@example.com> <p@cloistr.xyz>' }),
+    ).toEqual({ in_reply_to: 'p@cloistr.xyz', references: ['root@example.com', 'mid@example.com', 'p@cloistr.xyz'] })
+  })
+
+  it('starts the chain from the parent when it has no References', () => {
+    expect(replyReferences({ message_id: 'p@cloistr.xyz' })).toEqual({ in_reply_to: 'p@cloistr.xyz', references: ['p@cloistr.xyz'] })
   })
 })

@@ -35,6 +35,26 @@ export function forwardBlock(
 /**
  * Computes the Re: subject for a reply, avoiding double "Re: Re:".
  */
+/**
+ * References for a reply (RFC 5322 3.6.4): the parent's References, then the
+ * parent's Message-ID. Ids are sent bare; the server wraps each in one pair
+ * of angle brackets. Mail stored before 2026-12-29 may hold ids with doubled
+ * brackets, so every pair is removed here.
+ */
+export function replyReferences(parent: { message_id?: string; references?: string }): {
+  in_reply_to?: string
+  references: string[]
+} {
+  const bare = (s: string) => s.replace(/^<+|>+$/g, '').trim()
+  const ids: string[] = []
+  for (const tok of [...(parent.references ?? '').split(/\s+/), parent.message_id ?? '']) {
+    const id = bare(tok)
+    if (id && !ids.includes(id)) ids.push(id)
+  }
+  const parentId = parent.message_id ? bare(parent.message_id) : ''
+  return parentId ? { in_reply_to: parentId, references: ids } : { references: ids }
+}
+
 export function replySubject(original: string): string {
   return original.startsWith('Re:') ? original : `Re: ${original}`
 }

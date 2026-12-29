@@ -12,6 +12,7 @@ import {
   quoteBody,
   forwardBlock,
   replySubject,
+  replyReferences,
   forwardSubject,
   buildClientModeSend,
   resolveClientRecipients,
@@ -339,12 +340,7 @@ export default function ComposePage() {
         subject,
         body,
         encryption_mode: mode,
-        ...(replyId && originalEmail?.message_id
-          ? {
-              in_reply_to: originalEmail.message_id,
-              references: originalEmail.message_id ? [originalEmail.message_id] : [],
-            }
-          : {}),
+        ...(replyId && originalEmail?.message_id ? replyReferences(originalEmail) : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       }
 
