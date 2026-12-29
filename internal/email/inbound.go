@@ -627,6 +627,13 @@ func receivedRecord(
 		email.HTMLBody = &htmlBody
 	}
 
+	// ToAddress is the address this copy was delivered to; ToList is everyone
+	// the sender addressed, which reply-all needs.
+	if len(parsed.To) > 0 {
+		toList := storableText(strings.Join(parsed.To, ", "))
+		email.ToList = &toList
+	}
+
 	if len(parsed.CC) > 0 {
 		cc := storableText(strings.Join(parsed.CC, ", "))
 		email.CC = &cc

@@ -284,6 +284,7 @@ type ThreadSummaryResponse struct {
 	Participants   []string `json:"participants"`
 	ID             string   `json:"id"`
 	From           string   `json:"from"`
+	To             string   `json:"to"`
 	Subject        string   `json:"subject"`
 	Folder         string   `json:"folder"`
 	CreatedAt      string   `json:"created_at"`

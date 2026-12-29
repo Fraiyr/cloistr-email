@@ -4,7 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"net/http"
+	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -260,7 +263,8 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 	resp := GetEmailResponseV2{
 		ID:                       result.ID,
 		From:                     result.From,
-		To:                       []string{result.To},
+		To:                       parseAddressArray(result.To),
+		CC:                       parseAddressArray(result.CC),
 		Subject:                  result.Subject,
 		Body:                     result.Body,
 		HTMLBody:                 result.HTMLBody,
@@ -279,9 +283,6 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		NostrVerified:            result.NostrVerified,
 		ThreadID:                 result.ThreadID,
 		SenderCheck:              result.SenderCheck,
-	}
-	if result.CC != "" {
-		resp.CC = []string{result.CC}
 	}
 
 	if result.ReadAt != nil {
@@ -302,6 +303,39 @@ func derefString(s *string) string {
 	return *s
 }
 
+// parseAddressArray splits a stored address list into single addresses. Never
+// nil, so the JSON is always an array.
+func parseAddressArray(s string) []string {
+	out := []string{}
+	if addrs, err := mail.ParseAddressList(s); err == nil {
+		for _, a := range addrs {
+			if a.Name == "" {
+				out = append(out, a.Address)
+				continue
+			}
+			// Quoted, so a comma in a name cannot split it into two recipients.
+			name := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a.Name)
+			out = append(out, fmt.Sprintf(`"%s" <%s>`, name, a.Address))
+		}
+		return out
+	}
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// bareAddress is the lower-case address alone, for comparing people whose
+// display name varies between messages.
+func bareAddress(s string) string {
+	if a, err := mail.ParseAddress(s); err == nil {
+		s = a.Address
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 // attachmentList describes a message's attachments, without their content.
 func attachmentList(atts []storage.Attachment) []AttachmentResponseV2 {
 	var out []AttachmentResponseV2
@@ -314,6 +348,44 @@ func attachmentList(atts []storage.Attachment) []AttachmentResponseV2 {
 		})
 	}
 	return out
+}
+
+// listFilter reads the list filters from the query string. The message list and
+// the conversation list share it, so both understand the same filters.
+func listFilter(query url.Values) *storage.EmailFilter {
+	filter := &storage.EmailFilter{
+		Direction:   query.Get("direction"),
+		Status:      query.Get("status"),
+		Folder:      query.Get("folder"),
+		Search:      query.Get("search"),
+		FromAddress: query.Get("from"),
+		ToAddress:   query.Get("to"),
+		InReplyTo:   query.Get("in_reply_to"),
+	}
+	if v := query.Get("label"); v != "" {
+		filter.Labels = []string{v}
+	}
+	yes, no := true, false
+	switch query.Get("unread") {
+	case "true":
+		filter.Unread = &yes
+	case "false":
+		filter.Unread = &no
+	}
+	if query.Get("starred") == "true" {
+		filter.Starred = &yes
+	}
+	if query.Get("has_attachment") == "true" {
+		filter.HasAttachment = &yes
+	}
+	// RFC3339 or YYYY-MM-DD; anything else is ignored.
+	if t, err := parseDate(query.Get("before")); err == nil {
+		filter.Before = &t
+	}
+	if t, err := parseDate(query.Get("after")); err == nil {
+		filter.After = &t
+	}
+	return filter
 }
 
 // ListEmailsV2 lists emails for the authenticated user, or threads when
@@ -350,50 +422,7 @@ func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Filter — base fields
-	filter := &storage.EmailFilter{
-		Direction:   query.Get("direction"),
-		Status:      query.Get("status"),
-		Folder:      query.Get("folder"),
-		Search:      query.Get("search"),
-		FromAddress: query.Get("from"),
-		ToAddress:   query.Get("to"),
-		InReplyTo:   query.Get("in_reply_to"),
-	}
-
-	// Single-label filter: ?label=<value> matches emails that carry that label.
-	if v := query.Get("label"); v != "" {
-		filter.Labels = []string{v}
-	}
-
-	// Boolean filter params
-	if v := query.Get("unread"); v == "true" {
-		t := true
-		filter.Unread = &t
-	} else if v == "false" {
-		f := false
-		filter.Unread = &f
-	}
-	if v := query.Get("starred"); v == "true" {
-		t := true
-		filter.Starred = &t
-	}
-	if v := query.Get("has_attachment"); v == "true" {
-		t := true
-		filter.HasAttachment = &t
-	}
-
-	// Date-range params (RFC3339 or YYYY-MM-DD)
-	if v := query.Get("before"); v != "" {
-		if t, err := parseDate(v); err == nil {
-			filter.Before = &t
-		}
-	}
-	if v := query.Get("after"); v != "" {
-		if t, err := parseDate(v); err == nil {
-			filter.After = &t
-		}
-	}
+	filter := listFilter(query)
 
 	emails, total, err := h.emailSvc.ListEmails(r.Context(), userNpub, filter, listOptions(page, limit))
 	if err != nil {
@@ -857,9 +886,7 @@ func (h *EmailHandler) ListThreadsV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	filter := &storage.EmailFilter{
-		Folder: query.Get("folder"),
-	}
+	filter := listFilter(query)
 	if filter.Folder == "" {
 		filter.Folder = "INBOX"
 	}
@@ -898,6 +925,7 @@ func (h *EmailHandler) ListThreadsV2(w http.ResponseWriter, r *http.Request) {
 			Participants:   s.Participants,
 			ID:             s.ID,
 			From:           s.FromAddress,
+			To:             s.To,
 			Subject:        s.Subject,
 			Folder:         s.Folder,
 			CreatedAt:      s.CreatedAt.Format("2006-01-02T15:04:05Z"),
@@ -942,13 +970,11 @@ func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
 
 	peek := r.URL.Query().Get("peek") == "1"
 
-	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
-	if err != nil || mailboxPubkey == "" {
-		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
-		return
-	}
-
-	messages, err := h.emailSvc.DB().GetThreadMessages(r.Context(), mailboxPubkey, threadID)
+	// GetThreadMessages handles mailbox resolution, mark-read, body-field
+	// resolution (storedMode / htmlBodyFor / server-side decrypt), and
+	// attachment loading. Using it here keeps GetThreadV2 and GetEmailV2
+	// on the same code path so they cannot drift.
+	messages, err := h.emailSvc.GetThreadMessages(r.Context(), userNpub, threadID, peek)
 	if err != nil {
 		h.logger.Error("Failed to get thread messages", zap.Error(err))
 		errors.InternalError("INTERNAL_ERROR", "failed to get thread").WriteResponse(w)
@@ -960,100 +986,61 @@ func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mark received messages read unless peeking (R26).
-	if !peek {
-		if err := h.emailSvc.DB().MarkThreadRead(r.Context(), mailboxPubkey, threadID); err != nil {
-			h.logger.Warn("Failed to mark thread read", zap.Error(err))
-			// non-fatal
-		}
-	}
-
 	// Compute new_participant: collect the set of addresses seen in earlier
 	// messages' From/To/Cc, then mark a received message as new_participant
 	// if its From address was not seen before.
 	seenAddresses := map[string]struct{}{}
-	addAddresses := func(msg *storage.Email, include bool) {
-		if !include {
-			return
+	addAddressesToSeen := func(msg *email.GetEmailResult) {
+		for _, addr := range parseAddressArray(msg.To) {
+			seenAddresses[bareAddress(addr)] = struct{}{}
 		}
-		seenAddresses[strings.ToLower(msg.FromAddress)] = struct{}{}
-		seenAddresses[strings.ToLower(msg.ToAddress)] = struct{}{}
-		if msg.CC != nil {
-			for _, a := range strings.Split(*msg.CC, ",") {
-				seenAddresses[strings.ToLower(strings.TrimSpace(a))] = struct{}{}
-			}
+		for _, addr := range parseAddressArray(msg.CC) {
+			seenAddresses[bareAddress(addr)] = struct{}{}
 		}
+		seenAddresses[bareAddress(msg.From)] = struct{}{}
 	}
 
 	resp := GetThreadResponse{ThreadID: threadID}
-	for i, msg := range messages {
-		// Before processing this message, record whether it's a new participant.
-		fromLower := strings.ToLower(msg.FromAddress)
+	for _, msg := range messages {
+		// Record new_participant before adding this message's addresses.
+		from := bareAddress(msg.From)
 		isNew := false
 		if msg.Direction == "received" {
-			_, known := seenAddresses[fromLower]
+			_, known := seenAddresses[from]
 			isNew = !known
 		}
-		// Add all addresses from this message to the seen set for subsequent messages.
-		addAddresses(msg, i >= 0)
-
-		// Build attachment list (metadata only).
-		var attachments []AttachmentResponseV2
-		for _, a := range msg.Labels { // labels not attachments; attachments fetched separately
-			_ = a
-		}
-		_ = attachments
+		addAddressesToSeen(msg)
 
 		msgResp := ThreadMessageResponse{
-			ID:             msg.ID,
-			From:           msg.FromAddress,
-			To:             []string{msg.ToAddress},
-			Subject:        msg.Subject,
-			IsEncrypted:    msg.IsEncrypted,
-			ThreadID:       threadID,
-			NewParticipant: isNew,
-			Folder:         msg.Folder,
-			Labels:         msg.Labels,
-			NostrVerified:  msg.NostrVerified,
-			CreatedAt:      msg.CreatedAt.Format("2006-01-02T15:04:05Z"),
-		}
-		if msg.CC != nil {
-			msgResp.CC = []string{*msg.CC}
-		}
-		if msg.MessageID != nil {
-			msgResp.MessageID = *msg.MessageID
-		}
-		if msg.InReplyTo != nil {
-			msgResp.InReplyTo = *msg.InReplyTo
-		}
-		if msg.References != nil {
-			msgResp.References = *msg.References
-		}
-		if msg.SenderCheck != nil {
-			msgResp.SenderCheck = *msg.SenderCheck
+			ID:                       msg.ID,
+			From:                     msg.From,
+			To:                       parseAddressArray(msg.To),
+			CC:                       parseAddressArray(msg.CC),
+			Subject:                  msg.Subject,
+			Body:                     msg.Body,
+			HTMLBody:                 msg.HTMLBody,
+			EncryptedBody:            msg.EncryptedBody,
+			IsEncrypted:              msg.IsEncrypted,
+			EncryptionMode:           string(msg.EncryptionMode),
+			RequiresClientDecryption: msg.RequiresClientDecryption,
+			SenderPubkey:             msg.SenderPubkey,
+			MessageID:                msg.MessageID,
+			InReplyTo:                msg.InReplyTo,
+			References:               msg.References,
+			ThreadID:                 threadID,
+			SenderCheck:              msg.SenderCheck,
+			NewParticipant:           isNew,
+			Folder:                   msg.Folder,
+			Labels:                   msg.Labels,
+			Attachments:              attachmentList(msg.Attachments),
+			NostrVerified:            msg.NostrVerified,
+			CreatedAt:                msg.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		}
 		if msg.ReadAt != nil {
 			msgResp.ReadAt = msg.ReadAt.Format("2006-01-02T15:04:05Z")
 		}
 		if msg.NostrVerifiedAt != nil {
 			msgResp.NostrVerifiedAt = msg.NostrVerifiedAt.Format("2006-01-02T15:04:05Z")
-		}
-		if msg.SenderNpub != nil {
-			msgResp.SenderPubkey = *msg.SenderNpub
-		}
-		if msg.EncryptionMode != nil {
-			msgResp.EncryptionMode = *msg.EncryptionMode
-		}
-		// Body: same logic as GetEmailV2 — if encrypted and no decrypted body
-		// available, set RequiresClientDecryption.
-		if msg.IsEncrypted && msg.EncryptionMode != nil && *msg.EncryptionMode == "client" {
-			msgResp.RequiresClientDecryption = true
-			msgResp.EncryptedBody = msg.Body
-		} else {
-			msgResp.Body = msg.Body
-			if msg.HTMLBody != nil {
-				msgResp.HTMLBody = *msg.HTMLBody
-			}
 		}
 		if msgResp.Labels == nil {
 			msgResp.Labels = []string{}

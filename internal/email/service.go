@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/blobseal"
@@ -394,6 +395,8 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 			MessageID:      nonEmptyPtr(deliveryResult.MessageID),
 			FromAddress:    senderAddr.Email,
 			ToAddress:      req.To[0], // Primary recipient
+			ToList:         nonEmptyPtr(strings.Join(req.To, ", ")),
+			CC:             nonEmptyPtr(strings.Join(req.CC, ", ")),
 			Subject:        outerSubject(req),
 			Body:           storedBody,
 			IsEncrypted:    storedMode != string(encryption.ModeNone),
@@ -527,15 +530,22 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		cc = *email.CC
 	}
 
+	// SenderCheck only applies to received messages; never expose it on sent
+	// mail (the user is their own sender, so the check is meaningless).
+	senderCheck := ""
+	if email.Direction == "received" {
+		senderCheck = derefStr(email.SenderCheck)
+	}
+
 	result := &GetEmailResult{
 		ID:              email.ID,
 		ThreadID:        derefStr(email.ThreadID),
-		SenderCheck:     derefStr(email.SenderCheck),
+		SenderCheck:     senderCheck,
 		MessageID:       messageID,
 		InReplyTo:       inReplyTo,
 		References:      references,
 		From:            email.FromAddress,
-		To:              email.ToAddress,
+		To:              toHeader(email),
 		CC:              cc,
 		Subject:         email.Subject,
 		IsEncrypted:     email.IsEncrypted,
@@ -545,6 +555,7 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		CreatedAt:       email.CreatedAt,
 		NostrVerified:   email.NostrVerified,
 		NostrVerifiedAt: email.NostrVerifiedAt,
+		Direction:       email.Direction,
 	}
 
 	if email.ReadAt != nil {
@@ -552,67 +563,15 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 	}
 
 	// Fetch attachments (metadata only; no body decryption here)
-	if atts, err := s.db.GetAttachmentsByEmail(ctx, email.ID); err == nil {
-		result.Attachments = make([]storage.Attachment, 0, len(atts))
-		for _, a := range atts {
-			if a != nil {
-				result.Attachments = append(result.Attachments, *a)
-			}
-		}
-	}
+	result.Attachments = s.attachmentsOf(ctx, email.ID)
 
-	// Handle decryption based on the mode the body was actually stored under.
-	// Legacy rows (pre-migration) have a nil EncryptionMode; fall back to the
-	// IsEncrypted flag and never attempt server-side decryption on an unknown
-	// mode (which would feed possibly-plaintext bytes to the bunker).
-	mode := storedMode(email)
+	// Handle decryption using the shared body helper (same logic as GetThreadMessages).
+	body, encBody, htmlBody, mode, reqDecrypt := s.fillBodyFields(ctx, email, emailID, userNpub, senderPubkey)
 	result.EncryptionMode = mode
-	result.HTMLBody = htmlBodyFor(email, mode)
-
-	switch mode {
-	case encryption.ModeNone:
-		result.Body = email.Body
-
-	case encryption.ModeClientSide:
-		// Client must decrypt - return ciphertext.
-		result.RequiresClientDecryption = true
-		result.EncryptedBody = email.Body
-
-	case encryption.ModeServerSide:
-		if s.encryptionSvc == nil {
-			result.RequiresClientDecryption = true
-			result.EncryptedBody = email.Body
-			break
-		}
-		// The stored copy is self-encrypted (sender<->sender); for a sent
-		// email senderPubkey == the reading user.
-		decryptResult, err := s.encryptionSvc.DecryptForRecipient(ctx, &encryption.DecryptionRequest{
-			Ciphertext:      email.Body,
-			RecipientPubkey: userNpub,
-			SenderPubkey:    senderPubkey,
-			Mode:            encryption.ModeServerSide,
-		})
-		if err != nil {
-			// When there's no live bunker session (expected for users whose
-			// signer-as-bunker handshake hasn't completed yet), fall back to
-			// client-side decryption gracefully rather than logging a warning.
-			if errors.Is(err, encryption.ErrNoSignerConnection) {
-				s.logger.Debug("No bunker connection — returning ciphertext for client decryption",
-					zap.String("email_id", emailID))
-			} else {
-				s.logger.Warn("Server-side decryption failed",
-					zap.String("email_id", emailID),
-					zap.Error(err))
-			}
-			result.RequiresClientDecryption = true
-			result.EncryptedBody = email.Body
-		} else if decryptResult.RequiresClientDecryption {
-			result.RequiresClientDecryption = true
-			result.EncryptedBody = decryptResult.Ciphertext
-		} else {
-			result.Body = decryptResult.Plaintext
-		}
-	}
+	result.HTMLBody = htmlBody
+	result.Body = body
+	result.EncryptedBody = encBody
+	result.RequiresClientDecryption = reqDecrypt
 
 	// Mark as read if incoming. MarkEmailAsRead writes read_at; UpdateEmail
 	// does not, which is how opening mail once failed to stick.
@@ -628,6 +587,49 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 	return result, nil
 }
 
+// toHeader is everyone the message was addressed to, or just the address it
+// was delivered to when the list was not kept (rows older than migration 017).
+func toHeader(email *storage.Email) string {
+	if email.ToList != nil && *email.ToList != "" {
+		return *email.ToList
+	}
+	return email.ToAddress
+}
+
+// attachmentsOf loads a message's attachment metadata. A failure is logged and
+// the message is still returned.
+func (s *Service) attachmentsOf(ctx context.Context, emailID string) []storage.Attachment {
+	atts, err := s.db.GetAttachmentsByEmail(ctx, emailID)
+	if err != nil {
+		s.logger.Warn("Failed to load attachments", zap.String("email_id", emailID), zap.Error(err))
+		return nil
+	}
+	out := make([]storage.Attachment, 0, len(atts))
+	for _, a := range atts {
+		if a != nil {
+			out = append(out, *a)
+		}
+	}
+	return out
+}
+
+// threadDecryptBudget bounds all server-side decryption for one conversation.
+// Each message is a round trip to the user's signer (up to 10s when it does not
+// answer); past the budget the rest are returned encrypted, as they are when no
+// signer is connected.
+var threadDecryptBudget = 15 * time.Second
+
+// threadDecryptParallel is how many of those round trips run at once. The
+// browser uses the same number for its own signer calls.
+const threadDecryptParallel = 6
+
+// threadBody is what fillBodyFields resolves for one message.
+type threadBody struct {
+	text, ciphertext, html string
+	mode                   encryption.EncryptionMode
+	clientDecrypts         bool
+}
+
 // htmlBodyFor returns the stored HTML version of an unencrypted message, or
 // "" (encrypted messages never hand out stored HTML: it is not ciphertext the
 // client can open, and nothing encrypted should be rendered unasked).
@@ -636,6 +638,146 @@ func htmlBodyFor(email *storage.Email, mode encryption.EncryptionMode) string {
 		return ""
 	}
 	return *email.HTMLBody
+}
+
+// fillBodyFields resolves body, encrypted_body, html_body, encryption_mode and
+// requires_client_decryption for a stored email row. It is called by both
+// getEmail and GetThreadMessages so the two paths share one code path and
+// cannot drift.
+//
+// emailRef is an opaque identifier used only in log messages (email ID or
+// thread-message position). senderPubkey is "" when the row has no SenderNpub.
+func (s *Service) fillBodyFields(
+	ctx context.Context,
+	email *storage.Email,
+	emailRef string,
+	userNpub string,
+	senderPubkey string,
+) (body, encryptedBody, htmlBody string, mode encryption.EncryptionMode, requiresClientDecryption bool) {
+	mode = storedMode(email)
+	htmlBody = htmlBodyFor(email, mode)
+
+	switch mode {
+	case encryption.ModeNone:
+		body = email.Body
+
+	case encryption.ModeClientSide:
+		requiresClientDecryption = true
+		encryptedBody = email.Body
+
+	case encryption.ModeServerSide:
+		if s.encryptionSvc == nil {
+			requiresClientDecryption = true
+			encryptedBody = email.Body
+			return
+		}
+		decryptResult, err := s.encryptionSvc.DecryptForRecipient(ctx, &encryption.DecryptionRequest{
+			Ciphertext:      email.Body,
+			RecipientPubkey: userNpub,
+			SenderPubkey:    senderPubkey,
+			Mode:            encryption.ModeServerSide,
+		})
+		if err != nil {
+			if errors.Is(err, encryption.ErrNoSignerConnection) {
+				s.logger.Debug("No bunker connection — returning ciphertext for client decryption",
+					zap.String("email_ref", emailRef))
+			} else {
+				s.logger.Warn("Server-side decryption failed",
+					zap.String("email_ref", emailRef),
+					zap.Error(err))
+			}
+			requiresClientDecryption = true
+			encryptedBody = email.Body
+		} else if decryptResult.RequiresClientDecryption {
+			requiresClientDecryption = true
+			encryptedBody = decryptResult.Ciphertext
+		} else {
+			body = decryptResult.Plaintext
+		}
+	}
+	return
+}
+
+// GetThreadMessages returns all messages in a thread for the given user, with
+// body fields fully resolved (storedMode / htmlBodyFor / server-side decrypt
+// if available), attachments populated, and SenderCheck suppressed on sent
+// messages. Received messages are marked read unless peek is true.
+func (s *Service) GetThreadMessages(ctx context.Context, userNpub, threadID string, peek bool) ([]*GetEmailResult, error) {
+	mailboxPubkey, err := s.ResolveMailboxPubkey(ctx, userNpub)
+	if err != nil || mailboxPubkey == "" {
+		return nil, fmt.Errorf("failed to resolve mailbox")
+	}
+
+	messages, err := s.db.GetThreadMessages(ctx, mailboxPubkey, threadID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get thread messages: %w", err)
+	}
+
+	if !peek && len(messages) > 0 {
+		if err := s.db.MarkThreadRead(ctx, mailboxPubkey, threadID); err != nil {
+			s.logger.Warn("Failed to mark thread read", zap.Error(err))
+		}
+	}
+
+	decryptCtx, cancel := context.WithTimeout(ctx, threadDecryptBudget)
+	defer cancel()
+
+	// Bodies first, a few at a time: only server-side decryption takes long.
+	bodies := make([]threadBody, len(messages))
+	slots := make(chan struct{}, threadDecryptParallel)
+	var wg sync.WaitGroup
+	for i := range messages {
+		messages[i] = asReceived(messages[i])
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			msg, b := messages[i], &bodies[i]
+			b.text, b.ciphertext, b.html, b.mode, b.clientDecrypts = s.fillBodyFields(decryptCtx, msg, msg.ID, userNpub, derefStr(msg.SenderNpub))
+		}()
+	}
+	wg.Wait()
+
+	results := make([]*GetEmailResult, 0, len(messages))
+	for i, msg := range messages {
+		b := bodies[i]
+
+		// SenderCheck only for received messages.
+		senderCheck := ""
+		if msg.Direction == "received" {
+			senderCheck = derefStr(msg.SenderCheck)
+		}
+
+		r := &GetEmailResult{
+			ID:                       msg.ID,
+			ThreadID:                 derefStr(msg.ThreadID),
+			MessageID:                derefStr(msg.MessageID),
+			InReplyTo:                derefStr(msg.InReplyTo),
+			References:               derefStr(msg.References),
+			From:                     msg.FromAddress,
+			To:                       toHeader(msg),
+			CC:                       derefStr(msg.CC),
+			Subject:                  msg.Subject,
+			Body:                     b.text,
+			HTMLBody:                 b.html,
+			EncryptedBody:            b.ciphertext,
+			IsEncrypted:              msg.IsEncrypted,
+			EncryptionMode:           b.mode,
+			RequiresClientDecryption: b.clientDecrypts,
+			SenderPubkey:             derefStr(msg.SenderNpub),
+			Folder:                   msg.Folder,
+			Labels:                   msg.Labels,
+			CreatedAt:                msg.CreatedAt,
+			ReadAt:                   msg.ReadAt,
+			NostrVerified:            msg.NostrVerified,
+			NostrVerifiedAt:          msg.NostrVerifiedAt,
+			Attachments:              s.attachmentsOf(ctx, msg.ID),
+			SenderCheck:              senderCheck,
+			Direction:                msg.Direction,
+		}
+		results = append(results, r)
+	}
+	return results, nil
 }
 
 // GetEmailResult contains the result of retrieving an email
@@ -668,6 +810,9 @@ type GetEmailResult struct {
 	// Nostr signature verification (RFC-002)
 	NostrVerified   bool
 	NostrVerifiedAt *time.Time
+
+	// Direction: "sent" or "received" (needed by GetThreadV2 for new_participant logic).
+	Direction string
 
 	// Conversation (migration 015): the thread this message belongs to, and
 	// the receipt-time sender check ("" when stored before 015).

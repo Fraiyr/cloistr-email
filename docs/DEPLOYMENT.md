@@ -42,133 +42,28 @@ npm install
 npm test
 ```
 
-## Staging Deployment
+## Staging and Production
 
-### Prerequisites
+Both are deployed by ArgoCD from the `cloistr-config` repository, never from this
+one. Nothing here is applied by hand.
 
-- Kubernetes cluster (Atlantis)
-- Atlas roles deployed
-- GitLab with CI/CD enabled
+| | Staging | Production |
+|---|---|---|
+| Overlay | `overlays/staging/email` | `overlays/production/email` |
+| Namespace | `cloistr-staging` | `cloistr` |
+| Address | https://mail.staging.cloistr.xyz | https://mail.cloistr.xyz |
+| Backend image | follows `master` | follows `master` |
+| Frontend image | a digest in `gen_staging.py` | follows `master` |
 
-### Deploy via CI/CD
-
-```bash
-# Push to develop branch
-git push origin develop
-
-# GitLab CI automatically:
-# 1. Runs tests
-# 2. Builds Docker image
-# 3. Pushes to registry
-
-# For manual deployment:
-# Open CI/CD pipeline in GitLab
-# Click "deploy:atlas" manual job
-# Select "staging" environment
-```
-
-### Configure Stalwart for Staging
-
-1. SSH into Stalwart pod
-2. Configure virtual domain:
-
-```toml
-[domains.staging]
-hostname = "mail.staging.coldforge.xyz"
-```
-
-3. Restart Stalwart
-
-### Set Up NIP-05 Discovery
-
-Create `.well-known/nostr.json` endpoint:
-
-```json
-{
-  "names": {
-    "alice": "npub1alice...",
-    "bob": "npub1bob..."
-  },
-  "relays": {
-    "npub1...": ["wss://relay.coldforge.xyz"]
-  }
-}
-```
-
-## Production Deployment
-
-### Prerequisites
-
-- Kubernetes cluster (Atlantis)
-- Production domain (mail.coldforge.xyz)
-- TLS certificates
-- Backup strategy for PostgreSQL
-- Monitoring setup
-
-### Deployment Steps
-
-1. **Create Atlas role:**
-   ```
-   ~/Atlas/roles/kube/cloistr-email/
-   ```
-
-2. **Configure Kubernetes manifests:**
-   - Deployment (backend + frontend)
-   - Service
-   - ConfigMap (settings)
-   - Secret (credentials)
-   - PersistentVolumeClaim (storage)
-
-3. **Configure ingress:**
-   ```yaml
-   apiVersion: networking.k8s.io/v1
-   kind: Ingress
-   metadata:
-     name: cloistr-email
-   spec:
-     rules:
-     - host: mail.coldforge.xyz
-       http:
-         paths:
-         - path: /
-           backend:
-             service:
-               name: cloistr-email
-               port:
-                 number: 3001  # Frontend
-         - path: /api
-           backend:
-             service:
-               name: cloistr-email-api
-               port:
-                 number: 8080  # Backend
-   ```
-
-4. **Initialize database:**
-   ```bash
-   kubectl exec -it cloistr-email-backend -- ./cloistr-email migrate
-   ```
-
-5. **Configure Stalwart:**
-   - Set up virtual domain for coldforge.xyz
-   - Configure TLS certificates
-   - Set up SPF/DKIM/DMARC records
-
-6. **Configure NIP-05 Discovery:**
-   - Serve `.well-known/nostr.json` at coldforge.xyz
-   - Map users@coldforge.xyz to their npubs
-
-7. **Verify deployment:**
-   ```bash
-   # Check services
-   kubectl get svc -n coldforge
-
-   # Check pods
-   kubectl get pods -n coldforge
-
-   # View logs
-   kubectl logs -f deployment/cloistr-email -n coldforge
-   ```
+- **To deploy:** merge to `master`. CI builds the images and Image Updater rolls
+  them out. Move staging's frontend by changing its digest in `gen_staging.py`.
+- **To check what runs:** `/version.json` on either address names the commit.
+- **Settings** are in each overlay's ConfigMap. **Secrets** are created by Atlas.
+- **Database:** the backend applies `configs/migrations` itself when it starts.
+- **Staging sends no mail out.** It delivers only to its own inbound server, for
+  `staging.cloistr.xyz` addresses.
+- **Port 25** on production reaches the backend through the `cloistr-email-smtp`
+  LoadBalancer Service, which Atlas owns.
 
 ### Domain Configuration
 

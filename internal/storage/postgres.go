@@ -204,7 +204,8 @@ type Email struct {
 	MailboxPubkey   string
 	MessageID       *string
 	FromAddress     string
-	ToAddress       string
+	ToAddress       string  // received: the address delivered to; sent: first recipient
+	ToList          *string // everyone in To, comma separated (migration 017); nil on older rows
 	CC              *string
 	BCC             *string
 	Subject         string
@@ -572,10 +573,10 @@ func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {
 			subject, body, html_body, is_encrypted, encryption_nonce, encryption_mode,
 			sender_npub, recipient_npub, direction, status, folder, labels,
 			in_reply_to, references_header,
-			message_id_norm, ref_ids_norm, sender_check
+			message_id_norm, ref_ids_norm, sender_check, to_list
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-		        $16, $17, $18, $19, $20, $21, $22, $23, $24)
+		        $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		RETURNING created_at, updated_at
 	`
 
@@ -591,7 +592,7 @@ func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {
 		email.IsEncrypted, email.EncryptionNonce, email.EncryptionMode, email.SenderNpub, email.RecipientNpub,
 		email.Direction, email.Status, email.Folder, pq.Array(email.Labels),
 		email.InReplyTo, email.References,
-		msgNormVal, refIDsNormPQ, email.SenderCheck,
+		msgNormVal, refIDsNormPQ, email.SenderCheck, email.ToList,
 	).Scan(&email.CreatedAt, &email.UpdatedAt); err != nil {
 		if isDuplicateMessage(err) {
 			return fmt.Errorf("%w: %w", ErrDuplicateMessage, err)
@@ -633,7 +634,7 @@ func (db *PostgreSQL) GetEmail(ctx context.Context, id string) (*Email, error) {
 		       COALESCE(thread_id::text, id::text),
 		       COALESCE(message_id_norm, ''),
 		       COALESCE(ref_ids_norm, ARRAY[]::text[]),
-		       sender_check
+		       sender_check, to_list
 		FROM emails
 		WHERE id = $1 AND deleted_at IS NULL
 	`
@@ -648,7 +649,7 @@ func (db *PostgreSQL) GetEmail(ctx context.Context, id string) (*Email, error) {
 		&email.IsEncrypted, &email.EncryptionNonce, &email.EncryptionMode, &email.SenderNpub, &email.RecipientNpub,
 		&email.Direction, &email.Status, &email.ReadAt,
 		&email.Folder, &labels, &email.InReplyTo, &email.References, &email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
-		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck,
+		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck, &email.ToList,
 	)
 
 	if err == sql.ErrNoRows {
@@ -676,7 +677,7 @@ func (db *PostgreSQL) GetEmailByMessageID(ctx context.Context, mailboxPubkey, me
 		       COALESCE(thread_id::text, id::text),
 		       COALESCE(message_id_norm, ''),
 		       COALESCE(ref_ids_norm, ARRAY[]::text[]),
-		       sender_check
+		       sender_check, to_list
 		FROM emails
 		WHERE mailbox_pubkey = $1 AND message_id = $2 AND deleted_at IS NULL
 	`
@@ -691,7 +692,7 @@ func (db *PostgreSQL) GetEmailByMessageID(ctx context.Context, mailboxPubkey, me
 		&email.IsEncrypted, &email.EncryptionNonce, &email.EncryptionMode, &email.SenderNpub, &email.RecipientNpub,
 		&email.Direction, &email.Status, &email.ReadAt,
 		&email.Folder, &labels, &email.InReplyTo, &email.References, &email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
-		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck,
+		&threadID, &email.MessageIDNorm, &refIDsNorm, &email.SenderCheck, &email.ToList,
 	)
 
 	if err == sql.ErrNoRows {
@@ -705,6 +706,88 @@ func (db *PostgreSQL) GetEmailByMessageID(ctx context.Context, mailboxPubkey, me
 	email.RefIDsNorm = refIDsNorm
 	email.ThreadID = &threadID
 	return email, nil
+}
+
+// appendEmailFilter appends SQL WHERE clauses for the common EmailFilter fields
+// to baseQuery/args (starting at argCount). It is used by both ListEmails and
+// ListThreads so the two paths share one code path and cannot drift.
+func appendEmailFilter(baseQuery string, args []interface{}, argCount int, filter *EmailFilter) (string, []interface{}, int) {
+	if filter == nil {
+		return baseQuery, args, argCount
+	}
+	if filter.Direction != "" {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND direction = $%d", argCount)
+		args = append(args, filter.Direction)
+	}
+	if filter.Status != "" {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND status = $%d", argCount)
+		args = append(args, filter.Status)
+	}
+	if filter.Folder != "" {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND folder = $%d", argCount)
+		args = append(args, filter.Folder)
+	}
+	if filter.Unread != nil {
+		if *filter.Unread {
+			baseQuery += " AND read_at IS NULL"
+		} else {
+			baseQuery += " AND read_at IS NOT NULL"
+		}
+	}
+	if filter.Starred != nil {
+		if *filter.Starred {
+			baseQuery += ` AND labels @> ARRAY['\Starred']`
+		} else {
+			baseQuery += ` AND NOT (COALESCE(labels, '{}') @> ARRAY['\Starred'])`
+		}
+	}
+	if filter.Search != "" {
+		argCount++
+		searchArg := argCount
+		baseQuery += fmt.Sprintf(" AND (subject ILIKE $%d OR body ILIKE $%d)", searchArg, searchArg)
+		args = append(args, "%"+filter.Search+"%")
+	}
+	if len(filter.Labels) > 0 {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND labels && $%d", argCount)
+		args = append(args, pq.Array(filter.Labels))
+	}
+	if filter.FromAddress != "" {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND from_address ILIKE $%d", argCount)
+		args = append(args, "%"+filter.FromAddress+"%")
+	}
+	if filter.ToAddress != "" {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND to_address ILIKE $%d", argCount)
+		args = append(args, "%"+filter.ToAddress+"%")
+	}
+	if filter.HasAttachment != nil {
+		if *filter.HasAttachment {
+			baseQuery += " AND EXISTS (SELECT 1 FROM email.attachments a WHERE a.email_id = emails.id)"
+		} else {
+			baseQuery += " AND NOT EXISTS (SELECT 1 FROM email.attachments a WHERE a.email_id = emails.id)"
+		}
+	}
+	if filter.Before != nil {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND created_at < $%d", argCount)
+		args = append(args, *filter.Before)
+	}
+	if filter.After != nil {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND created_at > $%d", argCount)
+		args = append(args, *filter.After)
+	}
+	if filter.InReplyTo != "" {
+		argCount++
+		baseQuery += fmt.Sprintf(" AND in_reply_to = $%d", argCount)
+		args = append(args, filter.InReplyTo)
+	}
+	return baseQuery, args, argCount
 }
 
 // ListEmails lists emails for a user with filtering and pagination
@@ -722,81 +805,8 @@ func (db *PostgreSQL) ListEmails(ctx context.Context, mailboxPubkey string, filt
 	args := []interface{}{mailboxPubkey}
 	argCount := 1
 
-	// Apply filters
-	if filter != nil {
-		if filter.Direction != "" {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND direction = $%d", argCount)
-			args = append(args, filter.Direction)
-		}
-		if filter.Status != "" {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND status = $%d", argCount)
-			args = append(args, filter.Status)
-		}
-		if filter.Folder != "" {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND folder = $%d", argCount)
-			args = append(args, filter.Folder)
-		}
-		if filter.Unread != nil {
-			if *filter.Unread {
-				baseQuery += " AND read_at IS NULL"
-			} else {
-				baseQuery += " AND read_at IS NOT NULL"
-			}
-		}
-		if filter.Starred != nil {
-			if *filter.Starred {
-				baseQuery += " AND labels @> ARRAY['\\\\Starred']"
-			} else {
-				baseQuery += " AND NOT (labels @> ARRAY['\\\\Starred'])"
-			}
-		}
-		if filter.Search != "" {
-			argCount++
-			searchArg := argCount
-			baseQuery += fmt.Sprintf(" AND (subject ILIKE $%d OR body ILIKE $%d)", searchArg, searchArg)
-			args = append(args, "%"+filter.Search+"%")
-		}
-		if len(filter.Labels) > 0 {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND labels && $%d", argCount)
-			args = append(args, pq.Array(filter.Labels))
-		}
-		if filter.FromAddress != "" {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND from_address ILIKE $%d", argCount)
-			args = append(args, "%"+filter.FromAddress+"%")
-		}
-		if filter.ToAddress != "" {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND to_address ILIKE $%d", argCount)
-			args = append(args, "%"+filter.ToAddress+"%")
-		}
-		if filter.HasAttachment != nil {
-			if *filter.HasAttachment {
-				baseQuery += " AND EXISTS (SELECT 1 FROM email.attachments a WHERE a.email_id = emails.id)"
-			} else {
-				baseQuery += " AND NOT EXISTS (SELECT 1 FROM email.attachments a WHERE a.email_id = emails.id)"
-			}
-		}
-		if filter.Before != nil {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND created_at < $%d", argCount)
-			args = append(args, *filter.Before)
-		}
-		if filter.After != nil {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND created_at > $%d", argCount)
-			args = append(args, *filter.After)
-		}
-		if filter.InReplyTo != "" {
-			argCount++
-			baseQuery += fmt.Sprintf(" AND in_reply_to = $%d", argCount)
-			args = append(args, filter.InReplyTo)
-		}
-	}
+	// Apply filters via the shared builder.
+	baseQuery, args, argCount = appendEmailFilter(baseQuery, args, argCount, filter)
 
 	// Count total
 	var total int
@@ -2131,8 +2141,9 @@ func (db *PostgreSQL) BackfillThreads(ctx context.Context) error {
 
 // scanEmail scans one row from a SELECT that includes the standard thread columns.
 // Columns expected (in order after the last non-thread column):
-//   has_attachments, coalesce(thread_id), coalesce(message_id_norm),
-//   coalesce(ref_ids_norm), sender_check
+//
+//	has_attachments, coalesce(thread_id), coalesce(message_id_norm),
+//	coalesce(ref_ids_norm), sender_check
 func scanEmailWithThread(email *Email, labels *pq.StringArray, refIDsNorm *pq.StringArray, threadID *string, rows interface {
 	Scan(...interface{}) error
 }) error {
@@ -2144,7 +2155,7 @@ func scanEmailWithThread(email *Email, labels *pq.StringArray, refIDsNorm *pq.St
 		&email.Folder, labels, &email.InReplyTo, &email.References,
 		&email.NostrVerified, &email.NostrVerificationError, &email.NostrVerifiedAt,
 		&email.CreatedAt, &email.UpdatedAt, &email.DeletedAt,
-		&email.HasAttachments, threadID, &email.MessageIDNorm, refIDsNorm, &email.SenderCheck,
+		&email.HasAttachments, threadID, &email.MessageIDNorm, refIDsNorm, &email.SenderCheck, &email.ToList,
 	)
 }
 
@@ -2159,7 +2170,7 @@ const threadEmailSelectCols = `
 	COALESCE(thread_id::text, id::text),
 	COALESCE(message_id_norm, ''),
 	COALESCE(ref_ids_norm, ARRAY[]::text[]),
-	sender_check
+	sender_check, to_list
 `
 
 // GetThreadMessages returns all messages in a thread for the given mailbox,
@@ -2210,23 +2221,9 @@ func (db *PostgreSQL) ListThreads(ctx context.Context, mailboxPubkey string, fil
 	args := []interface{}{mailboxPubkey}
 	argCount := 1
 
-	if filter != nil {
-		if filter.Folder != "" {
-			argCount++
-			baseWhere += fmt.Sprintf(" AND folder = $%d", argCount)
-			args = append(args, filter.Folder)
-		}
-		if filter.Direction != "" {
-			argCount++
-			baseWhere += fmt.Sprintf(" AND direction = $%d", argCount)
-			args = append(args, filter.Direction)
-		}
-		if filter.Status != "" {
-			argCount++
-			baseWhere += fmt.Sprintf(" AND status = $%d", argCount)
-			args = append(args, filter.Status)
-		}
-	}
+	// Apply the full filter set (same clauses as ListEmails) so search, labels,
+	// unread, etc. work on the thread list too.
+	baseWhere, args, argCount = appendEmailFilter(baseWhere, args, argCount, filter)
 
 	// Count distinct threads in the folder scope.
 	countQ := fmt.Sprintf(`
@@ -2265,7 +2262,7 @@ func (db *PostgreSQL) ListThreads(ctx context.Context, mailboxPubkey string, fil
 			WHERE mailbox_pubkey = $1 AND deleted_at IS NULL
 			GROUP BY COALESCE(thread_id::text, id::text)
 		)
-		SELECT r.id, r.tid, r.from_address, r.subject, r.folder,
+		SELECT r.id, r.tid, r.from_address, COALESCE(r.to_list, r.to_address), r.subject, r.folder,
 		       r.created_at, r.read_at, r.is_encrypted, r.sender_check,
 		       r.labels, r.nostr_verified,
 		       EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = r.id),
@@ -2289,7 +2286,7 @@ func (db *PostgreSQL) ListThreads(ctx context.Context, mailboxPubkey string, fil
 		var s ThreadSummary
 		var labels pq.StringArray
 		if err := rows.Scan(
-			&s.ID, &s.ThreadID, &s.FromAddress, &s.Subject, &s.Folder,
+			&s.ID, &s.ThreadID, &s.FromAddress, &s.To, &s.Subject, &s.Folder,
 			&s.CreatedAt, &s.ReadAt, &s.IsEncrypted, &s.SenderCheck,
 			&labels, &s.NostrVerified,
 			&s.HasAttachments,

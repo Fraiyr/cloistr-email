@@ -26,32 +26,6 @@ func normMessageID(id string) string {
 	return strings.TrimSpace(id)
 }
 
-// normIDs splits a space-separated References or In-Reply-To header into
-// individual normalised ids, deduplicating them. The returned slice is nil
-// when there are no non-empty ids.
-func normIDs(refs string) []string {
-	if refs == "" {
-		return nil
-	}
-	seen := map[string]struct{}{}
-	var out []string
-	for _, part := range strings.Fields(refs) {
-		n := normMessageID(part)
-		if n == "" {
-			continue
-		}
-		if _, dup := seen[n]; dup {
-			continue
-		}
-		seen[n] = struct{}{}
-		out = append(out, n)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 // collectRefIDsNorm merges the In-Reply-To and References fields of an email
 // into a single deduplicated slice of normalised ids.
 func collectRefIDsNorm(inReplyTo, references *string) []string {
@@ -223,6 +197,7 @@ type ThreadSummary struct {
 	// Fields from the newest message in the thread (folder-scoped):
 	ID             string
 	FromAddress    string
+	To             string // the shown message's To list
 	Subject        string
 	Folder         string
 	CreatedAt      time.Time
