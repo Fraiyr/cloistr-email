@@ -40,6 +40,34 @@ export function replySubject(original: string): string {
 }
 
 /**
+ * Strips whitespace and every leading/trailing angle bracket from a
+ * Message-ID, the same rule the backend's normMessageID applies (design:
+ * "Conversations" > "Data"). The server's outbound SMTP path
+ * (internal/transport/smtp.go) always wraps In-Reply-To/References values in
+ * exactly one pair of brackets; sending an already-bracketed id doubles them
+ * on the wire (R22). Stored ids come back bracketed (Go's mail header
+ * reader keeps them), so every id taken from a message response must be
+ * normalised before it is sent back as in_reply_to/references.
+ */
+export function normalizeMessageId(id: string): string {
+  return id.trim().replace(/^<+/, '').replace(/>+$/, '')
+}
+
+/**
+ * Builds the References chain for a reply (R22): the parent's own References
+ * (whitespace-separated), followed by the parent's Message-ID, each
+ * normalised to a bare id (the server adds the brackets once on send).
+ */
+export function buildReferencesChain(parentReferences: string | undefined, parentMessageId: string | undefined): string[] {
+  const existing = (parentReferences || '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(normalizeMessageId)
+  const parent = parentMessageId ? [normalizeMessageId(parentMessageId)] : []
+  return [...existing, ...parent]
+}
+
+/**
  * Computes the Fwd: subject for a forward, avoiding double "Fwd: Fwd:".
  */
 export function forwardSubject(original: string): string {

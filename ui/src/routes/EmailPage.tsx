@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { emailAPI, type Email } from '../lib/api'
+import { emailAPI, threadAPI, type Email } from '../lib/api'
+import { SenderCheckBadge } from '../lib/sender-check'
 import { decryptAttachment } from '../lib/attachment-crypto'
 import { openClientBody } from '../lib/body-crypto'
 import { clientModeSigner } from '../lib/client-signer'
@@ -106,6 +107,30 @@ export default function EmailPage() {
   useEffect(() => {
     if (loadedId) queryClient.invalidateQueries({ queryKey: ['emails'] })
   }, [loadedId, queryClient])
+
+  // When this message has siblings, its conversation is the real page
+  // (design: "`/emails/:id` keeps working and redirects to its conversation
+  // when the message has more than one sibling"). GET /email/{id} does not
+  // return thread_id yet (backend gap — see report); this is a no-op until
+  // it does, and is exercised directly in EmailPage.conversation-redirect.test.tsx.
+  const threadId = email?.thread_id
+  useEffect(() => {
+    if (!threadId) return
+    let cancelled = false
+    threadAPI
+      .peek(threadId)
+      .then((res) => {
+        if (!cancelled && res.data.messages.length > 1) {
+          navigate(`/conversations/${encodeURIComponent(threadId)}`, { replace: true })
+        }
+      })
+      .catch(() => {
+        // Thread lookup failed; stay on the single-message page.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [threadId, navigate])
 
   const isStarred = email?.is_starred ||
     (email?.labels || []).includes(STAR_LABEL)
@@ -319,6 +344,7 @@ export default function EmailPage() {
                   Verified sender
                 </span>
               )}
+              <SenderCheckBadge senderCheck={email.sender_check} address={email.from} />
             </div>
 
             {/* Sender pubkey */}

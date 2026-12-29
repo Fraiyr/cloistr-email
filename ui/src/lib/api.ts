@@ -144,6 +144,77 @@ export interface Email {
   // Nostr signature verification (RFC-002)
   nostr_verified?: boolean
   nostr_verified_at?: string
+  // Conversations (R24-R29). thread_id/sender_check are not yet returned by
+  // GET /email/{id} (only by the group=thread and /email/thread/{id}
+  // endpoints) — see the gap noted in ConversationPage/EmailPage. Declared
+  // here, optional, so both pages pick them up the moment the backend adds
+  // them with no further frontend change.
+  thread_id?: string
+  sender_check?: string
+}
+
+// ============================================================================
+// Conversations (threads) — R24-R29
+// ============================================================================
+
+/** One row in a `GET /email?group=thread` response: a whole conversation. */
+export interface ThreadSummary {
+  thread_id: string
+  message_count: number
+  unread_count: number
+  participants: string[]
+  id: string
+  from: string
+  subject: string
+  folder: string
+  created_at: string
+  read_at?: string
+  is_encrypted: boolean
+  sender_check?: string
+  labels?: string[]
+  has_attachments?: boolean
+  nostr_verified?: boolean
+}
+
+export interface ThreadListResponse {
+  threads: ThreadSummary[]
+  total: number
+  page: number
+  limit: number
+}
+
+/** One message inside `GET /email/thread/{id}`. Same shape as Email, plus thread fields. */
+export interface ThreadMessage {
+  id: string
+  from: string
+  to: string[]
+  cc?: string[]
+  subject: string
+  body?: string
+  html_body?: string
+  encrypted_body?: string
+  is_encrypted: boolean
+  encryption_mode?: string
+  requires_client_decryption: boolean
+  sender_pubkey?: string
+  message_id?: string
+  in_reply_to?: string
+  references?: string
+  thread_id: string
+  sender_check?: string
+  new_participant: boolean
+  folder: string
+  labels?: string[]
+  attachments?: Attachment[]
+  nostr_verified?: boolean
+  nostr_verified_at?: string
+  created_at: string
+  read_at?: string
+}
+
+export interface ThreadResponse {
+  thread_id: string
+  messages: ThreadMessage[]
 }
 
 export interface EmailListResponse {
@@ -329,6 +400,39 @@ export const emailAPI = {
 
   bulk: (ids: string[], action: string, folder?: string) =>
     apiV2.post('/email/bulk', { ids, action, folder }),
+}
+
+// ============================================================================
+// Thread (conversation) API — R24-R29
+//
+// {thread_id} is a UUID; the backend 404s on anything else before any DB
+// access. Every id is encodeURIComponent-ed here so a hostile id (a slash, a
+// percent-encoded sequence, a quote) can never be read as an extra path
+// segment or re-decoded by an intermediary.
+// ============================================================================
+
+export const threadAPI = {
+  list: (params?: EmailListParams) =>
+    apiV2.get<ThreadListResponse>('/email', { params: { ...params, group: 'thread' } }),
+
+  get: (threadId: string) =>
+    apiV2.get<ThreadResponse>(`/email/thread/${encodeURIComponent(threadId)}`),
+
+  // Reads a conversation without marking its messages read.
+  peek: (threadId: string) =>
+    apiV2.get<ThreadResponse>(`/email/thread/${encodeURIComponent(threadId)}`, { params: { peek: 1 } }),
+
+  markRead: (threadId: string) =>
+    apiV2.patch(`/email/thread/${encodeURIComponent(threadId)}/read`, {}),
+
+  markUnread: (threadId: string) =>
+    apiV2.patch(`/email/thread/${encodeURIComponent(threadId)}/unread`, {}),
+
+  archive: (threadId: string) =>
+    apiV2.patch(`/email/thread/${encodeURIComponent(threadId)}/archive`, {}),
+
+  delete: (threadId: string) =>
+    apiV2.delete(`/email/thread/${encodeURIComponent(threadId)}`),
 }
 
 // ============================================================================
