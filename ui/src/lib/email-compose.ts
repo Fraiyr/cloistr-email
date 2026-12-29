@@ -12,6 +12,18 @@ import { pooledSigner, DEFAULT_SIGNER_CONCURRENCY } from './signer-pool'
 import type { AttachmentRequest, SendEmailRequest } from './api'
 
 /**
+ * The readable text of a message, also when it only has a formatted version.
+ * The parsed document is never shown: nothing in it loads or runs.
+ */
+export function messageText(email: { body?: string; html_body?: string }): string {
+  if (email.body || !email.html_body) return email.body || ''
+  const doc = new DOMParser().parseFromString(email.html_body, 'text/html')
+  doc.querySelectorAll('script, style, title').forEach((el) => el.remove())
+  doc.querySelectorAll('br, p, div, tr, li, h1, h2, h3, h4').forEach((el) => el.append('\n'))
+  return (doc.body.textContent || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
  * Builds a quoted body block for a reply.
  * Prefixes every line of the original body with "> ".
  */

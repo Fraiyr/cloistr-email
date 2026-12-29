@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { emailAPI, type Email } from '../lib/api'
-import { openClientBody } from '../lib/body-crypto'
+import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
 import AttachmentList from '../components/AttachmentList'
 import { useNostrAuth } from '@cloistr/auth'
-import { parseProtectedHeaders, cacheProtectedSubject, cachedProtectedSubject } from '../lib/protected-headers'
+import { cachedProtectedSubject } from '../lib/protected-headers'
 import {
   hasNostrExtension,
   truncatePubkey,
@@ -125,15 +125,9 @@ export default function EmailPage() {
     setDecryptError(null)
     try {
       if (!cmSigner) throw new Error('Your signer does not support NIP-44 decryption')
-      // Opens both the envelope format and older NIP-44-to-recipient bodies.
-      const plaintext = await openClientBody(email.encrypted_body, email.sender_pubkey, cmSigner, cmSigner.nip44Decrypt)
-      // Client-mode messages carry the real subject inside the ciphertext.
-      const opened = parseProtectedHeaders(plaintext)
+      const opened = await openMessage(email, cmSigner)
       setDecryptedBody(opened.body)
-      if (opened.subject !== undefined && id) {
-        setDecryptedSubject(opened.subject)
-        cacheProtectedSubject(id, opened.subject)
-      }
+      if (opened.subject !== undefined) setDecryptedSubject(opened.subject)
     } catch (err) {
       console.error('Decryption error:', err)
       setDecryptError(err instanceof Error ? err.message : 'Decryption failed')
