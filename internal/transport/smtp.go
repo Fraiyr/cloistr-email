@@ -328,11 +328,7 @@ func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) (
 		fmt.Fprintf(&sb, "In-Reply-To: <%s>\r\n", msg.InReplyTo)
 	}
 	if len(msg.References) > 0 {
-		refs := make([]string, len(msg.References))
-		for i, ref := range msg.References {
-			refs[i] = "<" + ref + ">"
-		}
-		fmt.Fprintf(&sb, "References: %s\r\n", strings.Join(refs, " "))
+		sb.WriteString(foldIDHeader("References", msg.References))
 	}
 
 	// Custom headers
@@ -500,6 +496,33 @@ func headerSafe(v string) string { return headerBreaks.Replace(v) }
 // stored, which may already carry brackets, or several ids in one string.
 // Anything that is not a single id-left@id-right token is dropped, and an id
 // given twice is kept once, first place wins.
+// maxFoldedLine is the target length of one header line. RFC 5322 asks for
+// 78 and forbids more than 998; a long References chain on one line passes
+// 998 after 15-20 replies, and servers then refuse the mail or re-wrap it,
+// which breaks its DKIM signature.
+const maxFoldedLine = 78
+
+// foldIDHeader writes "Name: <id1> <id2> ...\r\n", folding with CRLF and a
+// space between ids so no line passes maxFoldedLine unless one id alone does.
+// A reader unfolds it back to the ids joined by single spaces, which is the
+// value the Nostr signature covers.
+func foldIDHeader(name string, ids []string) string {
+	var b strings.Builder
+	b.WriteString(name + ":")
+	lineLen := len(name) + 1
+	for _, id := range ids {
+		tok := "<" + id + ">"
+		if lineLen > len(name)+1 && lineLen+1+len(tok) > maxFoldedLine {
+			b.WriteString("\r\n")
+			lineLen = 0
+		}
+		b.WriteString(" " + tok)
+		lineLen += 1 + len(tok)
+	}
+	b.WriteString("\r\n")
+	return b.String()
+}
+
 func messageIDs(vs ...string) []string {
 	var out []string
 	seen := map[string]bool{}
