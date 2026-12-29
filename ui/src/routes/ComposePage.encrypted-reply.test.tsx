@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+/**
+ * A reply to, or forward of, an encrypted message starts encrypted whatever
+ * the user's default ('none' for every account that never set one), and
+ * going plain needs an explicit confirm after a warning. Before this, the
+ * reply started in the default mode and carried the decrypted protected
+ * subject, so with 'none' it went out readable.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { nip44, nip04, generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools'
+import type { SignerInterface } from '@cloistr/auth'
+import type { SendEmailRequest } from '../lib/api'
+import { cacheProtectedSubject } from '../lib/protected-headers'
+
+function keySigner() {
+  const sk = generateSecretKey()
+  const pk = getPublicKey(sk)
+  const signer = {
+    getPublicKey: async () => pk,
+    signEvent: async (ev: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(ev, sk),
+    encrypt: async (peer: string, pt: string) => nip04.encrypt(sk, peer, pt),
+    decrypt: async (peer: string, ct: string) => nip04.decrypt(sk, peer, ct),
+    nip44Encrypt: async (peer: string, pt: string) => nip44.encrypt(pt, nip44.getConversationKey(sk, peer)),
+    nip44Decrypt: async (peer: string, ct: string) => nip44.decrypt(ct, nip44.getConversationKey(sk, peer)),
+  } as unknown as SignerInterface
+  return { signer, pk }
+}
+
+const me = keySigner()
+const bob = keySigner()
+
+const sent: SendEmailRequest[] = []
+const draftModes: string[] = []
+let originals: Record<string, unknown> = {}
+
+vi.mock('@cloistr/auth', async (orig) => ({
+  ...(await orig<typeof import('@cloistr/auth')>()),
+  useNostrAuth: () => ({ signer: me.signer }),
+}))
+vi.mock('../lib/email-compose', async (orig) => ({
+  ...(await orig<typeof import('../lib/email-compose')>()),
+  // libsodium rejects jsdom's typed arrays; record the call instead.
+  buildClientModeSend: async (_msg: unknown, recipients: Record<string, string>) => ({
+    subject: 'Encrypted message',
+    body: undefined,
+    pre_encrypted_body: '{}',
+    recipient_pubkeys: recipients,
+  }),
+}))
+vi.mock('../lib/server-draft', async (orig) => ({
+  ...(await orig<typeof import('../lib/server-draft')>()),
+  buildServerDraft: async (fields: { encryptionMode: string; subject: string; body: string }) => {
+    draftModes.push(fields.encryptionMode)
+    return { to: 'bob@cloistr.xyz', subject: fields.subject, body: fields.body, encryption_mode: fields.encryptionMode }
+  },
+  openServerDraft: async () => ({
+    to: 'bob@cloistr.xyz',
+    cc: '',
+    subject: 'Re: Salary review',
+    body: 'reply text',
+    encryptionMode: 'client',
+  }),
+}))
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  emailAPI: {
+    get: async (id: string) => ({ data: originals[id] ?? null }),
+    send: async (req: SendEmailRequest) => (sent.push(req), { data: { status: 'pending' } }),
+    createDraft: async () => ({ data: { id: 'd-new' } }),
+    updateDraft: async () => ({ data: {} }),
+    delete: async () => ({ data: {} }),
+  },
+  encryptionAPI: {
+    getCapabilities: async () => ({ data: { preferred_mode: 'none', has_nip46: false } }),
+  },
+  keyAPI: {
+    discover: async (email: string) => ({
+      data: email === 'bob@cloistr.xyz' ? { email, found: true, pubkey: bob.pk } : { email, found: false },
+    }),
+  },
+}))
+
+const encryptedOriginal = {
+  id: 'orig-enc',
+  from: 'bob@cloistr.xyz',
+  to: ['me@cloistr.xyz'],
+  subject: 'Encrypted message',
+  body: '',
+  encrypted_body: '{"v":1}',
+  is_encrypted: true,
+  requires_client_decryption: true,
+  sender_pubkey: bob.pk,
+  message_id: 'm1@cloistr.xyz',
+  created_at: '2026-12-29T10:00:00Z',
+  folder: 'INBOX',
+}
+const plainOriginal = {
+  ...encryptedOriginal,
+  id: 'orig-plain',
+  subject: 'Lunch',
+  body: 'noon?',
+  encrypted_body: undefined,
+  is_encrypted: false,
+  requires_client_decryption: false,
+}
+
+beforeEach(() => {
+  sent.length = 0
+  draftModes.length = 0
+  localStorage.clear()
+  sessionStorage.clear()
+  originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, 'd1': { id: 'd1' } }
+  // The user opened and decrypted the original: its protected subject is cached.
+  cacheProtectedSubject('orig-enc', 'Salary review')
+})
+afterEach(cleanup)
+
+async function open(path: string) {
+  const { default: ComposePage } = await import('./ComposePage')
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <ComposePage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+const radio = (mode: string) => document.querySelector(`input[type=radio][value=${mode}]`) as HTMLInputElement
+
+describe('reply to encrypted mail', () => {
+  it('starts encrypted although the default is none, and sends encrypted', async () => {
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(screen.getByPlaceholderText('Email subject')).toHaveProperty('value', 'Re: Salary review'))
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    await waitFor(() => expect(radio('client').disabled).toBe(false), { timeout: 3000 })
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'my answer' } })
+    fireEvent.click(screen.getByText('Send'))
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000 })
+    expect(sent[0].encryption_mode).toBe('client')
+    expect(sent[0].subject).not.toContain('Salary review')
+  })
+
+  it('going plain warns, blocks Send until confirmed, then sends plain', async () => {
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'my answer' } })
+    fireEvent.click(radio('none'))
+    expect(screen.getByRole('alert').textContent).toMatch(/replying to an encrypted message/)
+    const send = screen.getByText('Send') as HTMLButtonElement
+    expect(send.disabled).toBe(true)
+    fireEvent.click(send)
+    expect(sent).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send without encryption anyway' }))
+    expect(send.disabled).toBe(false)
+    fireEvent.click(send)
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000 })
+    expect(sent[0].encryption_mode).toBe('none')
+  })
+
+  it('forward of encrypted mail starts encrypted too', async () => {
+    await open('/compose?forward=orig-enc')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    fireEvent.click(radio('none'))
+    expect(screen.getByRole('alert').textContent).toMatch(/forwarding an encrypted message/)
+  })
+
+  it('reply to plain mail keeps the default and shows no warning', async () => {
+    await open('/compose?reply=orig-plain')
+    await waitFor(() => expect(screen.getByPlaceholderText('Email subject')).toHaveProperty('value', 'Re: Lunch'))
+    expect(radio('none').checked).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('saved draft of such a reply', () => {
+  it('reopens encrypted, and is never saved to the server in plain before the confirm', async () => {
+    await open('/compose?draft=d1')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    fireEvent.click(radio('none'))
+    expect(screen.getByRole('alert').textContent).toMatch(/draft was saved encrypted/)
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'edited' } })
+    // The server save runs 3 s after typing stops.
+    await new Promise((r) => setTimeout(r, 3600))
+    expect(draftModes).not.toContain('none')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send without encryption anyway' }))
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'edited again' } })
+    await waitFor(() => expect(draftModes).toContain('none'), { timeout: 5000 })
+  }, 15000)
+})
