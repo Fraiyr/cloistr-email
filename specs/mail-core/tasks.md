@@ -71,3 +71,10 @@ Order from cloistr-orchestrator 2026-12-29: fail-first test for each item, heads
 15. [ ] No notification bell in the header, unlike the other apps.
     (Walk item 2 goes to Contacts; item 7 is the shared sign-in delay;
     neither is Mail's.)
+16. [ ] Phone width 390 (cloistr-tooling): folder tabs run off the right
+    edge ("Trash" shows as "Tra") with no scroll cue; the search placeholder
+    is cut off and the operator hint wraps to two lines. Inbox oldest-first
+    is the same issue as item 11.
+17. [ ] Touch targets of at least 44x44: row checkboxes and Select all
+    (16x16 today), star (~16 px), "+ Add label" (60x16), Compose radios and
+    Settings checkboxes (13-16 px).
