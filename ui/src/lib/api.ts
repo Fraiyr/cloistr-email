@@ -295,6 +295,9 @@ export const emailAPI = {
 
   get: (id: string) => apiV2.get<Email>(`/email/${id}`),
 
+  // Reads a message without marking it read (Inbox protected subjects).
+  peek: (id: string) => apiV2.get<Email>(`/email/${id}`, { params: { peek: 1 } }),
+
   // Backend v2 send route is POST /api/v2/email/send (prefix is /email,
   // singular). Posting to /emails hit no route → 404.
   send: (data: SendEmailRequest) => apiV2.post<SendEmailResponse>('/email/send', data),

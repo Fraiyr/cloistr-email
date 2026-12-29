@@ -88,7 +88,7 @@ export default function InboxPage() {
     try {
       for (const e of hiddenSubjects) {
         try {
-          const full = (await emailAPI.get(e.id)).data
+          const full = (await emailAPI.peek(e.id)).data
           if (!full.encrypted_body || !full.sender_pubkey) continue
           if (!cmSigner) break
           const opened = parseProtectedHeaders(
@@ -468,7 +468,7 @@ export default function InboxPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      markReadMutation.mutate({ id: email.id, read: !!email.read_at })
+                      markReadMutation.mutate({ id: email.id, read: !email.read_at })
                     }}
                     aria-label={email.read_at ? 'Mark unread' : 'Mark read'}
                     title={email.read_at ? 'Mark unread' : 'Mark read'}

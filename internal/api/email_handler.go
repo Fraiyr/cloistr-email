@@ -240,7 +240,13 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.emailSvc.GetEmail(r.Context(), userNpub, emailID)
+	// ?peek=1 reads without marking read (the Inbox opening protected
+	// subjects). Opening a message marks it read.
+	fetch := h.emailSvc.GetEmail
+	if r.URL.Query().Get("peek") == "1" {
+		fetch = h.emailSvc.PeekEmail
+	}
+	result, err := fetch(r.Context(), userNpub, emailID)
 	if err != nil {
 		h.logger.Warn("Failed to get email", zap.Error(err), zap.String("email_id", emailID))
 		errors.NotFound("RESOURCE_NOT_FOUND", "email not found").WriteResponse(w)
@@ -373,12 +379,7 @@ func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	opts := storage.ListOptions{
-		Limit:  limit,
-		Offset: (page - 1) * limit,
-	}
-
-	emails, total, err := h.emailSvc.ListEmails(r.Context(), userNpub, filter, opts)
+	emails, total, err := h.emailSvc.ListEmails(r.Context(), userNpub, filter, listOptions(page, limit))
 	if err != nil {
 		h.logger.Error("Failed to list emails", zap.Error(err))
 		errors.InternalError("INTERNAL_ERROR", "failed to list emails").WriteResponse(w)
@@ -792,4 +793,16 @@ func headerBreakField(req *SendEmailRequestV2) string {
 		}
 	}
 	return ""
+}
+
+// listOptions is one page of a mail list, newest first. Without OrderDesc the
+// store sorts oldest first, which put a busy mailbox's new mail on its last
+// page.
+func listOptions(page, limit int) storage.ListOptions {
+	return storage.ListOptions{
+		Limit:     limit,
+		Offset:    (page - 1) * limit,
+		OrderBy:   "created_at",
+		OrderDesc: true,
+	}
 }
