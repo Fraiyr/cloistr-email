@@ -60,8 +60,11 @@ Order from cloistr-orchestrator 2026-12-29: fail-first test for each item, heads
     Blocked: conversations MR.
 11. [ ] Inbox not in date order (Oct 20 above Oct 29): check live after
     !234 deploys; it is expected to be fixed by !234. Blocked: deploy.
-12. [ ] Delete is a browser confirm() with no undo, and one deleted message
-    was not in Trash. Goes with item 7 (Trash).
+12. [ ] Delete skips Trash, so removed mail cannot be recovered; Delete is a
+    browser confirm() with no undo. Delete moves the message to Trash with
+    an undo toast; only Empty Trash, or deleting an item while in Trash, is
+    permanent. Build together with item 10 (draft Discard) and item 7, then
+    remove the 4 "walk612 mail" drafts from the test account.
 13. [ ] Wording: the NIP-46/NIP-07 encryption labels in Compose and
     Settings; the search operator hint is always on screen; nothing shows
     the user's own address; the login page says "No passwords to leak"
