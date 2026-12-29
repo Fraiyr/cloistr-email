@@ -482,6 +482,13 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 			s.logger.Debug("Recipient validation failed",
 				zap.String("recipient", recipient),
 				zap.Error(err))
+			if errors.Is(err, ErrRecipientLookup) {
+				return &smtp.SMTPError{
+					Code:         451,
+					EnhancedCode: smtp.EnhancedCode{4, 3, 0},
+					Message:      "Cannot check the recipient right now, please retry",
+				}
+			}
 			return &smtp.SMTPError{
 				Code:         550,
 				EnhancedCode: smtp.EnhancedCode{5, 1, 1},
@@ -555,23 +562,6 @@ func (s *smtpSession) Data(r io.Reader) error {
 		}
 	}
 
-	// Check if this is a bounce message
-	if s.backend.server.bounceHandler != nil && s.backend.server.bounceHandler.IsBounce(s.from, data) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		if err := s.backend.server.bounceHandler.ProcessBounce(ctx, s.from, s.to, data); err != nil {
-			s.logger.Error("Failed to process bounce",
-				zap.String("from", s.from),
-				zap.Error(err))
-		} else {
-			s.logger.Info("Bounce message processed",
-				zap.String("from", s.from),
-				zap.Strings("to", s.to))
-			return nil // Bounce handled, don't process as regular message
-		}
-	}
-
 	// Perform DKIM verification if enabled
 	var dkimResult *DKIMVerificationResult
 	if s.backend.server.dkimVerifier != nil && s.backend.server.config.EnableDKIM {
@@ -598,35 +588,8 @@ func (s *smtpSession) Data(r io.Reader) error {
 		}
 	}
 
-	// Process the message
-	if s.backend.server.handler != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		// Add verification results to context
-		ctx = contextWithVerificationResults(ctx, s.spfResult, dkimResult)
-
-		if err := s.backend.server.handler.HandleMessage(ctx, s.from, s.to, data); err != nil {
-			s.logger.Error("Failed to handle message",
-				zap.String("from", s.from),
-				zap.Strings("to", s.to),
-				zap.Error(err))
-
-			// Determine if it's a permanent or temporary failure
-			if isPermanentError(err) {
-				return &smtp.SMTPError{
-					Code:         550,
-					EnhancedCode: smtp.EnhancedCode{5, 0, 0},
-					Message:      "Message rejected",
-				}
-			}
-
-			return &smtp.SMTPError{
-				Code:         451,
-				EnhancedCode: smtp.EnhancedCode{4, 0, 0},
-				Message:      "Temporary failure, please retry",
-			}
-		}
+	if err := s.handOver(dkimResult, data); err != nil {
+		return err
 	}
 
 	s.logger.Info("Message received",
@@ -637,6 +600,62 @@ func (s *smtpSession) Data(r io.Reader) error {
 		zap.String("dkim", dkimResultString(dkimResult)))
 
 	return nil
+}
+
+// handOver delivers the message and returns the SMTP answer. Nothing here sends
+// mail, so a delivered bounce cannot start a loop.
+func (s *smtpSession) handOver(dkimResult *DKIMVerificationResult, data []byte) error {
+	tempFail := &smtp.SMTPError{
+		Code:         451,
+		EnhancedCode: smtp.EnhancedCode{4, 0, 0},
+		Message:      "Temporary failure, please retry",
+	}
+	if s.backend.server.handler == nil {
+		s.logger.Error("No message handler configured; refusing mail rather than dropping it")
+		return tempFail
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ctx = contextWithVerificationResults(ctx, s.spfResult, dkimResult)
+
+	err := s.backend.server.handler.HandleMessage(ctx, s.from, s.to, data)
+	if err != nil {
+		s.logger.Error("Failed to handle message",
+			zap.String("from", s.from),
+			zap.Strings("to", s.to),
+			zap.Error(err))
+		if !isPermanentError(err) {
+			return tempFail // retried, so not recorded as a bounce yet
+		}
+	}
+
+	s.recordBounce(data)
+
+	if err != nil {
+		return &smtp.SMTPError{
+			Code:         550,
+			EnhancedCode: smtp.EnhancedCode{5, 0, 0},
+			Message:      "Message rejected",
+		}
+	}
+	return nil
+}
+
+// recordBounce notes a bounce for the sending account's statistics. The message
+// itself is delivered like any other: its recipient needs to know their mail
+// bounced, and IsBounce is a guess (an out-of-office reply has an empty sender,
+// and anyone may write "undeliverable" in a subject).
+func (s *smtpSession) recordBounce(data []byte) {
+	h := s.backend.server.bounceHandler
+	if h == nil || !h.IsBounce(s.from, data) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := h.ProcessBounce(ctx, s.from, s.to, data); err != nil {
+		s.logger.Error("Failed to record bounce", zap.String("from", s.from), zap.Error(err))
+	}
 }
 
 // spfResultString returns a string representation of the SPF result
@@ -697,6 +716,11 @@ func (s *smtpSession) Logout() error {
 	s.logger.Debug("SMTP session closed")
 	return nil
 }
+
+// ErrRecipientLookup is wrapped by a RecipientValidator that could not find out
+// whether the recipient exists. The sender is told to retry: "User unknown"
+// would make it give up on a mailbox that may well exist.
+var ErrRecipientLookup = errors.New("recipient lookup failed")
 
 // PermanentError marks an error as permanent (5xx)
 type PermanentError struct {
