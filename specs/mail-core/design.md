@@ -107,7 +107,7 @@ never checked.
 |---|---|---|
 | `nostr` | Nostr signature matches the From address | "Verified sender" (as today) |
 | `domain` | DKIM passes for the From domain, or SPF passes for it | nothing extra |
-| `failed` | a check failed for the From domain, none passed, and no Nostr match (a pass for the From domain wins: DKIM fail + SPF pass is `domain`) | warning: "We could not confirm this message came from <address>." |
+| `failed` | SPF fails or DKIM fails for the From domain, and no Nostr match | warning: "We could not confirm this message came from <address>." |
 | `none` | no check gave a result (no DKIM, SPF none or neutral) | quiet note: "Sender not verified" |
 | NULL | stored before this change | quiet note: "Sender not verified" |
 

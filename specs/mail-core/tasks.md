@@ -25,7 +25,10 @@ Owner of every item: cloistr-mail. Order set by cloistr-orchestrator
    fails on master (In-Reply-To "<<parent@cloistr.xyz>>"), passes on the
    branch. Blocked: CI, merge, deploy, live re-check.
 3. [ ] Thread id column, insert-time threading with normalised ids,
-   backfill (R24-R26). Blocked: design signature (cloistr-orchestrator).
+   backfill (R24-R26). Settled in the build (cloistr-orchestrator,
+   2026-12-29, no new signature): for sender_check a pass for the From
+   domain wins, so DKIM fail + SPF pass (or the reverse) is `domain`;
+   `failed` only when a check failed and none passed. Tested both ways. Blocked: design signature (cloistr-orchestrator).
 4. [ ] Conversation API: group=thread list, thread endpoint with
    new-participant flag, thread actions. Blocked: item 3.
 5. [ ] Inbox conversation rows and conversation page with reply box,
