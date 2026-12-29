@@ -125,6 +125,18 @@ func TestE2EServerDrafts(t *testing.T) {
 	if _, err := svc.SaveDraft(ctx, other, &DraftInput{Body: envelope, EncryptionMode: encryption.ModeClientSide}); !errors.Is(err, ErrDraftKeyNotOwner) {
 		t.Fatalf("envelope the owner holds no key for: err = %v, want ErrDraftKeyNotOwner", err)
 	}
+	// The browser seals a draft to its author alone.
+	selfSealed, err := os.ReadFile("../encryption/testdata/browser_self_sealed_body.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	author, _ := encryption.BodySender(string(selfSealed))
+	if _, err := db.EnsureMailbox(ctx, author); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveDraft(ctx, author, &DraftInput{To: "bob@example.org", Body: string(selfSealed), EncryptionMode: encryption.ModeClientSide}); err != nil {
+		t.Fatalf("draft sealed to its author: %v", err)
+	}
 	enc, err := svc.SaveDraft(ctx, owner, &DraftInput{To: "bob@example.org", Subject: "secret subject", Body: envelope, EncryptionMode: encryption.ModeClientSide})
 	if err != nil {
 		t.Fatalf("client draft: %v", err)

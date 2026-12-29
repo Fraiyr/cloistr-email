@@ -190,3 +190,38 @@ func TestCheckClientKeysMatchResolved(t *testing.T) {
 		t.Fatalf("unresolvable recipient: err = %v, want carol@x named", err)
 	}
 }
+
+// Mail to oneself needs no second key; mail to anyone else still does.
+func TestSelfSealedMailGoesOnlyToOneself(t *testing.T) {
+	raw, err := os.ReadFile("../encryption/testdata/browser_self_sealed_body.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	me, ok := encryption.BodySender(body)
+	if !ok {
+		t.Fatal("not accepted as an encrypted body")
+	}
+	if err := checkClientBodyEncrypted(body); err != nil {
+		t.Fatalf("body refused: %v", err)
+	}
+	got, err := checkClientRecipientsCovered(&SendRequest{
+		To: []string{"me@x"}, PreEncryptedBody: body, RecipientPubkeys: map[string]string{"me@x": me},
+	})
+	if err != nil || !got["me@x"] {
+		t.Errorf("mail to oneself refused: %v", err)
+	}
+	for name, req := range map[string]*SendRequest{
+		"to someone else":           {To: []string{"carol@x"}},
+		"copy to someone else":      {To: []string{"me@x"}, CC: []string{"carol@x"}},
+		"their key claimed as mine": {To: []string{"carol@x"}, RecipientPubkeys: map[string]string{"carol@x": carolPK}},
+	} {
+		req.PreEncryptedBody = body
+		if req.RecipientPubkeys == nil {
+			req.RecipientPubkeys = map[string]string{"me@x": me, "carol@x": carolPK}
+		}
+		if _, err := checkClientRecipientsCovered(req); err == nil {
+			t.Errorf("%s: accepted without a key for carol", name)
+		}
+	}
+}
