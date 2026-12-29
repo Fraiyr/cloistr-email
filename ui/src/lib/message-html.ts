@@ -25,8 +25,23 @@ const REMOTE_URL = /^\s*(?:https?:)?\/\//i
 /** A remote URL inside CSS: url(...) or @import "...". */
 const REMOTE_CSS = /(?:url\(\s*['"]?|@import\s+['"]?)\s*(?:https?:)?\/\//i
 
-/** Elements removed outright: they run code, navigate, or embed other documents. */
-const DROP_ELEMENTS = 'script, noscript, base, iframe, frame, frameset, object, embed, applet, portal'
+/**
+ * Elements removed outright: they run code, navigate, embed other documents,
+ * or open connections. <link> is here because Chromium opens rel=preconnect
+ * and dns-prefetch links without consulting CSP, which would tell the sender
+ * the message was opened, and from where, before "Show images".
+ */
+const DROP_ELEMENTS = 'script, noscript, base, iframe, frame, frameset, object, embed, applet, portal, link'
+
+/**
+ * SVG animation elements, matched by local name (SVG names are case
+ * sensitive, so a CSS selector misses animateMotion). They can rewrite a
+ * link's href after the rewrite below has run.
+ */
+const DROP_SVG_LOCAL_NAMES = new Set(['animate', 'animatemotion', 'animatetransform', 'set', 'discard'])
+
+/** Elements whose href is a link the reader follows, in HTML or SVG. */
+const LINK_LOCAL_NAMES = new Set(['a', 'area'])
 
 export function contentSecurityPolicy(remote: boolean): string {
   return [
@@ -73,7 +88,15 @@ export function prepareMessageHtml(html: string, opts: { remote: boolean }): Pre
   const doc = new DOMParser().parseFromString(html, 'text/html')
   let hasRemote = false
 
+  // A remote stylesheet or icon is still worth the "remote images" notice,
+  // so look before the <link> elements go.
+  doc.querySelectorAll('link[href]').forEach((el) => {
+    if (REMOTE_URL.test(el.getAttribute('href') || '')) hasRemote = true
+  })
   doc.querySelectorAll(DROP_ELEMENTS).forEach((el) => el.remove())
+  doc.querySelectorAll('*').forEach((el) => {
+    if (DROP_SVG_LOCAL_NAMES.has(el.localName.toLowerCase())) el.remove()
+  })
   doc.querySelectorAll('meta[http-equiv]').forEach((el) => {
     // Refresh redirects the frame. An existing CSP is left: an extra policy can
     // only restrict further.
@@ -83,7 +106,8 @@ export function prepareMessageHtml(html: string, opts: { remote: boolean }): Pre
   doc.querySelectorAll('*').forEach((el) => {
     for (const { name, value } of Array.from(el.attributes)) {
       const attr = name.toLowerCase()
-      if (attr.startsWith('on')) {
+      // Event handlers, and ping (a link click would report to other hosts).
+      if (attr.startsWith('on') || attr === 'ping') {
         el.removeAttribute(name)
         continue
       }
@@ -95,13 +119,22 @@ export function prepareMessageHtml(html: string, opts: { remote: boolean }): Pre
     if (REMOTE_CSS.test(el.textContent || '')) hasRemote = true
   })
 
-  doc.querySelectorAll('a[href], area[href]').forEach((a) => {
-    if (isUnsafeHref(a.getAttribute('href') || '')) {
-      a.removeAttribute('href')
-      return
+  // Every href, HTML or SVG (href and xlink:href): an unsafe scheme is
+  // dropped wherever it appears, and every link opens a new tab with no
+  // referrer. [href] selectors miss xlink:href, so walk the elements.
+  doc.querySelectorAll('*').forEach((el) => {
+    const hrefAttrs = Array.from(el.attributes).filter((a) => {
+      const n = a.name.toLowerCase()
+      return n === 'href' || n === 'xlink:href'
+    })
+    if (hrefAttrs.length === 0) return
+    for (const a of hrefAttrs) {
+      if (isUnsafeHref(a.value)) el.removeAttributeNode(a)
     }
-    a.setAttribute('target', '_blank')
-    a.setAttribute('rel', 'noopener noreferrer')
+    if (LINK_LOCAL_NAMES.has(el.localName.toLowerCase())) {
+      el.setAttribute('target', '_blank')
+      el.setAttribute('rel', 'noopener noreferrer')
+    }
   })
   doc.querySelectorAll('form[action]').forEach((f) => f.removeAttribute('action'))
 

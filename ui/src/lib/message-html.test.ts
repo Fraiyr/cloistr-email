@@ -93,4 +93,44 @@ describe('prepareMessageHtml', () => {
     expect(body.querySelector('b')!.textContent).toBe('world')
     expect(body.querySelector('td')!.textContent).toBe('cell')
   })
+  it('removes every <link>, including preconnect, but still reports remote ones (R6, R7)', () => {
+    const { doc, hasRemote } = prepareMessageHtml(
+      `<html><head><link rel="preconnect" href="https://track.test/"><link rel="dns-prefetch" href="//track.test">
+       <link rel="stylesheet" href="https://track.test/a.css"></head><body><link rel="prefetch" href="https://track.test/p">hi</body></html>`,
+      { remote: false },
+    )
+    expect(parse(doc).querySelectorAll('link')).toHaveLength(0)
+    expect(doc).not.toContain('track.test')
+    expect(hasRemote).toBe(true)
+  })
+
+  it('strips ping from links (R8)', () => {
+    const { doc } = prepareMessageHtml('<a href="https://example.com/" ping="https://track.test/p">a</a><area href="https://example.com/" ping="https://track.test/q">', {
+      remote: false,
+    })
+    expect(doc).not.toContain('ping=')
+    expect(doc).not.toContain('track.test')
+  })
+
+  it('treats SVG links like HTML links, and drops SVG animation (R8)', () => {
+    const { doc } = prepareMessageHtml(
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+         <a href="https://example.com/svg"><text>ok</text></a>
+         <a xlink:href="javascript:alert(1)"><text>bad1</text></a>
+         <a href="javascript:alert(2)"><text>bad2</text></a>
+         <a xlink:href="https://example.com/x"><set attributeName="href" to="javascript:alert(3)"/><animate attributeName="href" values="javascript:alert(4)"/><text>x</text></a>
+       </svg>`,
+      { remote: false },
+    )
+    expect(doc).not.toMatch(/javascript:/i)
+    expect(doc).not.toMatch(/<set|<animate/i)
+    const links = Array.from(parse(doc).getElementsByTagNameNS('http://www.w3.org/2000/svg', 'a'))
+    expect(links).toHaveLength(4)
+    for (const a of links) {
+      expect(a.getAttribute('target')).toBe('_blank')
+      expect(a.getAttribute('rel')).toBe('noopener noreferrer')
+    }
+    expect(links[0].getAttribute('href')).toBe('https://example.com/svg')
+    expect(links[3].getAttribute('xlink:href')).toBe('https://example.com/x')
+  })
 })
