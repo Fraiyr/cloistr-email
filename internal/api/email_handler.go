@@ -254,15 +254,7 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build attachment list (metadata only — content via separate endpoint)
-	var attachments []AttachmentResponseV2
-	for _, a := range result.Attachments {
-		at := AttachmentResponseV2{
-			Filename:     a.Filename,
-			ContentType:  derefString(a.ContentType),
-			AttachmentID: a.ID,
-		}
-		attachments = append(attachments, at)
-	}
+	attachments := attachmentList(result.Attachments)
 
 	resp := GetEmailResponseV2{
 		ID:                       result.ID,
@@ -305,6 +297,20 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// attachmentList describes a message's attachments, without their content.
+func attachmentList(atts []storage.Attachment) []AttachmentResponseV2 {
+	var out []AttachmentResponseV2
+	for _, a := range atts {
+		out = append(out, AttachmentResponseV2{
+			AttachmentID: a.ID,
+			Filename:     a.Filename,
+			ContentType:  derefString(a.ContentType),
+			Missing:      derefString(a.BlossomSHA256) == "",
+		})
+	}
+	return out
 }
 
 // ListEmailsV2 lists emails for the authenticated user

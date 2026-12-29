@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
-	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
@@ -147,16 +146,18 @@ func TestInboundLongHeadersAreStoredWhole(t *testing.T) {
 func TestInboundStoreFailureIsReportedAndRetryDoesNotDuplicate(t *testing.T) {
 	f := newInboundFixture(t)
 	pk, addr := f.user(t)
-	data := rawMail(addr, "Message-ID: "+newMsgID()+"\r\n", "hi")
-	to := []string{addr, "gone-" + addr} // the second passed RCPT, then vanished
+	_, other := f.user(t)
+	data := withPDF(addr+", "+other, newMsgID())
+	down := errors.New("file server down")
+	// The first recipient's upload works, the second's fails, twice.
+	f.proc.SetAttachmentUploader(&scriptedUploader{errs: []error{nil, down, down}})
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		err := f.proc.HandleMessage(context.Background(), "s@example.org", to, data)
+		err := f.proc.HandleMessage(context.Background(), "s@example.org", []string{addr, other}, data)
 		if err == nil {
 			t.Fatalf("attempt %d: a recipient was not stored but the message was accepted", attempt)
 		}
-		var perm *transport.PermanentError
-		if errors.As(err, &perm) {
+		if isPermanent(err) {
 			t.Fatalf("attempt %d: permanent error, the sender would not retry: %v", attempt, err)
 		}
 		if n := len(f.inbox(t, pk)); n != 1 {

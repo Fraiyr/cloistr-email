@@ -101,6 +101,8 @@ type AttachmentResponseV2 struct {
 	DataBase64               string `json:"data_base64,omitempty"`
 	Ciphertext               string `json:"ciphertext,omitempty"`
 	RequiresClientDecryption bool   `json:"requires_client_decryption"`
+	// Missing: the message had this file but its content was never saved.
+	Missing bool `json:"missing,omitempty"`
 }
 
 // SendEmailResponseV2 is the response for the enhanced send email endpoint

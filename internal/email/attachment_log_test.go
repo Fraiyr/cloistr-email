@@ -51,6 +51,21 @@ func TestOutboundUploadFailureDoesNotLogFilename(t *testing.T) {
 	}
 }
 
+// recordAttachments uploads and records attachments on an existing message.
+func recordAttachments(t *testing.T, db *storage.PostgreSQL, proc *InboundProcessor, emailID string, atts []ParsedAttachment) {
+	t.Helper()
+	rows, err := proc.uploadAttachments(context.Background(), atts)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	for _, r := range rows {
+		r.EmailID = emailID
+		if err := db.CreateAttachment(context.Background(), r); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+}
+
 type failingUploader struct{}
 
 func (failingUploader) UploadFor(context.Context, string, []byte) (StoredBlob, error) {
@@ -83,14 +98,17 @@ func TestE2EInboundUploadFailureDoesNotLogFilename(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	proc := NewInboundProcessor(db, nil, zap.New(core))
 	proc.SetAttachmentUploader(failingUploader{})
-	proc.storeAttachments(ctx, em.ID, me, []ParsedAttachment{{Filename: secretFilename, ContentType: "application/pdf", Data: []byte("abc")}})
+	_, err = proc.uploadAttachments(ctx, []ParsedAttachment{{Filename: secretFilename, ContentType: "application/pdf", Data: []byte("abc")}})
+	if err == nil {
+		t.Fatal("a failed upload must be an error")
+	}
 
-	got := flattenLogs(logs)
+	// The error is what HandleMessage logs.
+	got := flattenLogs(logs) + err.Error()
 	if strings.Contains(got, secretFilename) || strings.Contains(got, "divorce") {
 		t.Fatalf("log carries the filename:\n%s", got)
 	}
-	atts, _ := db.GetAttachmentsByEmail(ctx, em.ID)
-	if len(atts) != 1 || !strings.Contains(got, "attachment_id="+atts[0].ID) {
-		t.Fatalf("log does not name the stored row id (%d rows):\n%s", len(atts), got)
+	if !strings.Contains(got, "save attachment ") {
+		t.Fatalf("log does not identify the attachment:\n%s", got)
 	}
 }
