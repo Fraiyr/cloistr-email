@@ -1,7 +1,7 @@
-Status: REQUIREMENTS DRAFT
+Status: REQUIREMENTS SIGNED
 Owner: cloistr-mail
 Tier: none
-Signed-requirements:
+Signed-requirements: cloistr-orchestrator 2026-12-29 f2cd4a7c9ebb06bfd2c58b13437c8b85a139924bd3afb5dbecbdcb2ea9b75dfb
 Signed-design:
 
 # Mail core: design for the parts being built (card #610)
@@ -32,10 +32,13 @@ Migration 015 adds `emails.thread_id TEXT` and an index on
 `(mailbox_pubkey, thread_id, created_at)`. Reversible: the down migration
 drops the column and index; no existing column changes.
 
-Message-IDs are compared normalised: trimmed, one pair of angle brackets
-removed, lower-cased domain part not assumed (compared as stored after
-trimming). A helper `normMessageID` in `internal/storage` does this, used on
-write and lookup.
+Message-IDs are compared normalised: whitespace trimmed and every leading
+`<` and trailing `>` removed, so `<id@host>`, `<<id@host>>` and `id@host`
+are one id. Mail stored before !236 holds In-Reply-To and References with
+doubled brackets (`<<id@host>>`); normalising on read is what keeps those
+existing conversations together, and nothing stored is rewritten. A helper
+`normMessageID` in `internal/storage` does this in Go; the backfill and any
+SQL comparison use the same rule (`btrim(x, '<> ')` per id).
 
 On insert (`CreateEmail`, both directions), inside the same transaction:
 
@@ -51,6 +54,25 @@ On insert (`CreateEmail`, both directions), inside the same transaction:
 
 Grouping is per mailbox, never across users. Subject is never used to group
 (non-goal; unrelated "Hello" mails would merge).
+
+### Strangers placed in a conversation
+
+Message-IDs are not secret: anyone who has received one of the user's
+messages, or guesses one, can put it in References and land inside that
+conversation. Threading is not blocked for this (normal mailing-list and
+forwarding traffic does exactly that); instead the page never lets such a
+message pass as one of the participants:
+
+- Every message in the conversation page shows the sender's full address,
+  always, not only a display name.
+- A received message whose sender address did not appear in the From, To
+  or Cc of any earlier message in the conversation is marked "New in this
+  conversation: <address>" in the collapsed line and the expanded header.
+  `participants_before` is computed by the thread endpoint, so the mark is
+  the same on every device.
+- Reply all uses the parent's addresses, so a newcomer is included only
+  when the user replies to the newcomer's own message, and the recipients
+  are shown before sending.
 
 Existing rows: a backfill pass on start (`BackfillThreads`, idempotent,
 rows with `thread_id IS NULL`, oldest first, batches of 500) applies the same
@@ -103,15 +125,44 @@ own addresses and minus the sender; shown before sending.
 - 390 px: collapsed lines truncate with ellipsis; the reply box sits at the
   end of the page, not fixed.
 
+### Trash (R6)
+
+Built after conversations (order set by cloistr-orchestrator).
+
+- The Trash tab lists this mailbox's messages with `deleted_at` set,
+  newest deletion first. The list query stops adding `deleted_at IS NULL`
+  when `status=deleted` is asked; every other list keeps it.
+- "Restore" (row and message page) clears `deleted_at`, sets status back to
+  active and leaves `folder` as it was, so the message goes back where it
+  was deleted from (Inbox, Sent, Archive).
+- "Delete forever" (row, message page, and "Empty Trash" for all) removes
+  the row and its attachments' stored blobs after a confirm that says it
+  cannot be undone. Only messages already in Trash can be deleted forever.
+- Old Trash: everything deleted since launch was only marked deleted, so on
+  release all of it appears in Trash at once. Nothing is removed
+  automatically by this change; the user empties it. An automatic purge
+  (for example 30 days after deletion) is irreversible deletion of stored
+  mail, tier e, and is not part of this design; it is listed as a question
+  for the operator.
+- Conversations: deleting a conversation moves all its messages to Trash;
+  Trash lists messages singly.
+
 ### Tests
 
-- Storage (real Postgres, `DATABASE_URL`): reply joins the parent's thread;
+- Storage (real Postgres, `DATABASE_URL`): ids stored as `<<id>>` group with
+  `<id>` and `id`; reply joins the parent's thread;
   reply by References only joins; child-before-parent is joined when the
   parent arrives; another mailbox with the same Message-ID is not joined;
   backfill gives the same result as insert-time threading.
 - API: `group=thread` counts and unread counts; thread endpoint order and
   read marking; peek leaves unread.
-- UI: conversation page collapse/expand, reply box sends `in_reply_to` and
+- API: a received message from an address new to the thread is flagged;
+  one from an earlier participant is not.
+- Trash: deleted mail lists; restore returns it to its folder; delete
+  forever removes row and blobs and refuses mail not in Trash; another
+  mailbox's Trash is never visible.
+- UI: conversation page collapse/expand, full address on every message,
+  "New in this conversation" mark, reply box sends `in_reply_to` and
   the full references chain, Reply all recipients, Inbox row count.
 - Live: four-message back and forth between the test accounts, mixed
   encrypted and plain, both Inboxes show one row with count 4.
