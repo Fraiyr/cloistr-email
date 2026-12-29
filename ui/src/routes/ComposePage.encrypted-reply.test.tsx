@@ -16,6 +16,9 @@ import type { SendEmailRequest } from '../lib/api'
 import { cacheProtectedSubject } from '../lib/protected-headers'
 import { claimDrafts } from '../lib/draft-autosave'
 import { AxiosError, AxiosHeaders } from 'axios'
+// The server's real answer for a received encrypted message, recorded and
+// checked by internal/api/received_encrypted_contract_test.go.
+import received from './__fixtures__/received-encrypted.json'
 
 function keySigner() {
   const sk = generateSecretKey()
@@ -131,7 +134,7 @@ beforeEach(() => {
   sessionStorage.clear()
   // Layout claims the drafts for the signed-in account; this page test has no Layout.
   claimDrafts('me')
-  originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, 'd1': { id: 'd1' } }
+  originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, [received.id]: received, 'd1': { id: 'd1' } }
   failGet = false
   refuseEncrypted = false
   // The user opened and decrypted the original: its protected subject is cached.
@@ -188,6 +191,22 @@ describe('reply to encrypted mail', () => {
     await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
     fireEvent.click(radio('none'))
     expect(screen.getByRole('alert').textContent).toMatch(/forwarding an encrypted message/)
+  })
+
+  it.each(['reply', 'forward'])('%s to mail as the server really returns it: encrypted, plain only after the confirm', async (action) => {
+    await open(`/compose?${action}=${received.id}`)
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    fireEvent.change(screen.getByPlaceholderText('recipient@example.com'), { target: { value: 'bob@cloistr.xyz' } })
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'typed text' } })
+    fireEvent.click(radio('none'))
+    const send = screen.getByText('Send') as HTMLButtonElement
+    expect(send.disabled).toBe(true)
+    fireEvent.click(send)
+    expect(sent).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Send without encryption anyway' }))
+    fireEvent.click(send)
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000 })
+    expect(sent[0].encryption_mode).toBe('none')
   })
 
   it('reply to plain mail keeps the default and shows no warning', async () => {

@@ -220,8 +220,8 @@ type ParsedMessage struct {
 	NostrPubkey  string
 	NostrSig     string
 	NostrHeaders []string
-	IsEncrypted  bool
-	Algorithm    string
+	IsEncrypted  bool   // the text is ciphertext for the reader's key
+	EncryptedBy  string // key that encrypted it
 
 	// References for threading
 	InReplyTo  string
@@ -310,10 +310,8 @@ func (p *InboundProcessor) parseMessage(data []byte) (*ParsedMessage, error) {
 	}
 
 	// Check for encryption
-	if algo := msg.Header.Get("X-Nostr-Encryption"); algo != "" {
-		parsed.IsEncrypted = true
-		parsed.Algorithm = algo
-	}
+	parsed.IsEncrypted = strings.TrimSpace(msg.Header.Get(encryption.HeaderNostrEncrypted)) == "true"
+	parsed.EncryptedBy = strings.TrimSpace(msg.Header.Get(encryption.HeaderNostrSender))
 
 	// Parse body
 	if err := p.parseBody(msg, parsed); err != nil {
@@ -323,6 +321,7 @@ func (p *InboundProcessor) parseMessage(data []byte) (*ParsedMessage, error) {
 		parsed.Body = string(body)
 	}
 
+	parsed.markClientEncrypted()
 	return parsed, nil
 }
 
@@ -576,7 +575,10 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 	}
 
 	if parsed.IsEncrypted {
+		mode := string(encryption.ModeClientSide)
 		email.IsEncrypted = true
+		email.EncryptionMode = &mode
+		email.SenderNpub = &parsed.EncryptedBy // needed to open it
 	}
 
 	// Set verification status
