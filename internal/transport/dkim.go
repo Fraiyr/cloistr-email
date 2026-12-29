@@ -126,8 +126,16 @@ func (s *DKIMSigner) Sign(message []byte) ([]byte, error) {
 	//
 	// Normalise instead of assuming: trim any trailing newlines and add exactly
 	// one CRLF, so this stays correct whichever way the library behaves.
+	//
+	// signer.Signature() is the WHOLE header field, name included
+	// ("DKIM-Signature: v=1; ..."). Prefixing the name again produced
+	// "DKIM-Signature: DKIM-Signature: ...", which no receiver can parse, so
+	// every signature failed. Add the name only if the library left it out.
 	sig := strings.TrimRight(signer.Signature(), "\r\n")
-	dkimHeader := "DKIM-Signature: " + sig + "\r\n"
+	dkimHeader := sig + "\r\n"
+	if !strings.HasPrefix(strings.ToLower(sig), "dkim-signature:") {
+		dkimHeader = "DKIM-Signature: " + dkimHeader
+	}
 
 	// Prepend the DKIM-Signature header to the message
 	signedBuf.WriteString(dkimHeader)
