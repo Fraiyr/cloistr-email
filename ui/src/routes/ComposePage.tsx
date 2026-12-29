@@ -454,7 +454,9 @@ export default function ComposePage() {
   const sendWithoutEncryption = () => {
     setEncryptionMode('none')
     // For a reply to encrypted mail, stop at the warning instead of sending.
-    if (treatEncrypted && !plainConfirmed) {
+    // A confirm given for a readable subject in server mode does not cover
+    // sending the whole message in clear.
+    if (treatEncrypted && (encryptionMode !== 'none' || !plainConfirmed)) {
       setModeSettled(true)
       sendMutation.reset()
       return

@@ -14,6 +14,7 @@ import { nip44, nip04, generateSecretKey, getPublicKey, finalizeEvent } from 'no
 import type { SignerInterface } from '@cloistr/auth'
 import type { SendEmailRequest } from '../lib/api'
 import { cacheProtectedSubject } from '../lib/protected-headers'
+import { AxiosError, AxiosHeaders } from 'axios'
 
 function keySigner() {
   const sk = generateSecretKey()
@@ -36,6 +37,7 @@ const sent: SendEmailRequest[] = []
 const draftModes: string[] = []
 let originals: Record<string, unknown> = {}
 let failGet = false
+let refuseEncrypted = false
 
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
@@ -72,7 +74,17 @@ vi.mock('../lib/api', async (orig) => ({
       if (failGet) throw new Error('network down')
       return { data: originals[id] ?? null }
     },
-    send: async (req: SendEmailRequest) => (sent.push(req), { data: { status: 'pending' } }),
+    send: async (req: SendEmailRequest) => {
+      sent.push(req)
+      if (refuseEncrypted && req.encryption_mode !== 'none') {
+        const config = { headers: new AxiosHeaders() }
+        throw new AxiosError('Request failed with status code 400', 'ERR_BAD_REQUEST', config, null, {
+          status: 400, statusText: 'Bad Request', headers: {}, config,
+          data: { code: 'SERVER_ENCRYPTION_FAILED', message: 'encryption failed, so the message was NOT sent' },
+        })
+      }
+      return { data: { status: 'pending' } }
+    },
     createDraft: async () => ({ data: { id: 'd-new' } }),
     updateDraft: async () => ({ data: {} }),
     delete: async () => ({ data: {} }),
@@ -118,6 +130,7 @@ beforeEach(() => {
   sessionStorage.clear()
   originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, 'd1': { id: 'd1' } }
   failGet = false
+  refuseEncrypted = false
   // The user opened and decrypted the original: its protected subject is cached.
   cacheProtectedSubject('orig-enc', 'Salary review')
 })
@@ -248,5 +261,23 @@ describe('wider rules', () => {
     await waitFor(() => expect(sessionStorage.getItem('email_draft_reply_orig-enc')).not.toBeNull(), { timeout: 4000 })
     expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('Salary review')
     expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('private answer')
+  })
+
+  it('server mode: a confirmed readable subject does not let the refusal fallback send in clear', async () => {
+    refuseEncrypted = true
+    await open('/compose?reply=orig-enc')
+    await waitFor(() => expect(radio('server').disabled).toBe(false), { timeout: 3000 })
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'my answer' } })
+    fireEvent.click(radio('server'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send with a readable subject anyway' }))
+    fireEvent.click(screen.getByText('Send'))
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000 })
+    expect(sent[0].encryption_mode).toBe('server')
+    const fallback = await screen.findByRole('button', { name: /^send without encryption$/i }, { timeout: 3000 })
+    fireEvent.click(fallback)
+    await new Promise((r) => setTimeout(r, 300))
+    expect(sent).toHaveLength(1)
+    expect(screen.getByRole('alert').textContent).toMatch(/replying to an encrypted message/)
+    expect(screen.getByRole('button', { name: 'Send without encryption anyway' })).toBeTruthy()
   })
 })
