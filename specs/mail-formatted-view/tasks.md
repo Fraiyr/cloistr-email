@@ -22,3 +22,10 @@ Owner of every item: cloistr-mail.
    open in a new tab without Referer. Blocked: item 2.
 5. [ ] cloistr-audit review. Blocked: item 4.
 6. [ ] Live re-check after deploy at 390 px and 1400 px. Blocked: item 5.
+7. [ ] The Mail app page sends no Content-Security-Policy at all (found
+   2026-12-29: `curl -sI https://email.cloistr.xyz/` has none; the policy
+   in `k8s/ingress.yaml` is not what is served). Add one in the deployment
+   (cloistr-config); it must keep `img-src https:` available to the message
+   frame, because a srcdoc frame inherits the parent's policy, or "Show
+   images" stops working. Separate from items 1-6 (cloistr-audit,
+   2026-12-29). Blocked: needs its own design and a cloistr-config MR.
