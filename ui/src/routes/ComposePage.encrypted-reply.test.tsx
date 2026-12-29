@@ -14,6 +14,7 @@ import { nip44, nip04, generateSecretKey, getPublicKey, finalizeEvent } from 'no
 import type { SignerInterface } from '@cloistr/auth'
 import type { SendEmailRequest } from '../lib/api'
 import { cacheProtectedSubject } from '../lib/protected-headers'
+import { claimDrafts } from '../lib/draft-autosave'
 import { AxiosError, AxiosHeaders } from 'axios'
 
 function keySigner() {
@@ -128,6 +129,8 @@ beforeEach(() => {
   draftModes.length = 0
   localStorage.clear()
   sessionStorage.clear()
+  // Layout claims the drafts for the signed-in account; this page test has no Layout.
+  claimDrafts('me')
   originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, 'd1': { id: 'd1' } }
   failGet = false
   refuseEncrypted = false

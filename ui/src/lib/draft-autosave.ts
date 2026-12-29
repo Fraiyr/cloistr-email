@@ -73,7 +73,14 @@ function store(name: 'local' | 'session'): Storage | undefined {
   }
 }
 
-/** Records which account the saved drafts belong to. */
+/**
+ * The account that has claimed the drafts in this page load (see
+ * claimDrafts). Until one has, nothing is restored or saved, so a page that
+ * mounts before the account is known cannot show another account's draft.
+ */
+let currentOwner: string | null = null
+
+/** Records, in EACH store, which account its drafts belong to. */
 const OWNER_KEY = DRAFT_KEY_PREFIX + 'owner'
 
 /**
@@ -84,8 +91,10 @@ const OWNER_KEY = DRAFT_KEY_PREFIX + 'owner'
  */
 export function saveDraft(key: string, draft: ComposeDraft, opts?: { sensitive?: boolean }): void {
   const stored: StoredDraft = { v: DRAFT_VERSION, draft }
+  if (currentOwner === null) return
   const [keep, other] = opts?.sensitive ? [store('session'), store('local')] : [store('local'), store('session')]
   try {
+    keep?.setItem(OWNER_KEY, currentOwner)
     keep?.setItem(key, JSON.stringify(stored))
   } catch {
     // Storage full or unavailable: the draft lives only in memory.
@@ -104,7 +113,13 @@ export function saveDraft(key: string, draft: ComposeDraft, opts?: { sensitive?:
  */
 export function loadDraft(key: string): ComposeDraft | null {
   try {
-    const raw = store('session')?.getItem(key) ?? store('local')?.getItem(key) ?? null
+    if (currentOwner === null) return null
+    let raw: string | null = null
+    for (const st of [store('session'), store('local')]) {
+      if (!st || st.getItem(OWNER_KEY) !== currentOwner) continue
+      raw = st.getItem(key)
+      if (raw) break
+    }
     if (!raw) return null
 
     const parsed = JSON.parse(raw) as StoredDraft
@@ -142,17 +157,21 @@ export function clearDraft(key: string): void {
 
 /** Removes every saved draft, in both stores. Used on sign-out. */
 export function clearAllDrafts(): void {
-  for (const st of stores()) {
-    try {
-      const keys: string[] = []
-      for (let i = 0; i < st.length; i++) {
-        const k = st.key(i)
-        if (k && k.startsWith(DRAFT_KEY_PREFIX)) keys.push(k)
-      }
-      keys.forEach((k) => st.removeItem(k))
-    } catch {
-      // ignore
+  currentOwner = null
+  for (const st of stores()) clearStore(st)
+}
+
+/** Removes this module's keys from one store. */
+function clearStore(st: Storage): void {
+  try {
+    const keys: string[] = []
+    for (let i = 0; i < st.length; i++) {
+      const k = st.key(i)
+      if (k && k.startsWith(DRAFT_KEY_PREFIX)) keys.push(k)
     }
+    keys.forEach((k) => st.removeItem(k))
+  } catch {
+    // ignore
   }
 }
 
@@ -161,19 +180,19 @@ export function clearAllDrafts(): void {
  * account, they are removed before this one can see them.
  */
 export function claimDrafts(pubkey: string): void {
-  try {
-    const local = store('local')
-    if (!local) return
-    const owner = local.getItem(OWNER_KEY)
-    if (owner !== null && owner !== pubkey) clearAllDrafts()
-    if (owner === null) {
-      // Drafts saved before owners were recorded: their account is unknown.
-      clearAllDrafts()
+  // Each store is checked on its own: a sign-out in one tab clears only that
+  // tab's session store, so another tab's store can still hold the previous
+  // account's drafts, stamped with that account.
+  for (const st of stores()) {
+    try {
+      // No owner: drafts saved before owners were recorded, account unknown.
+      if (st.getItem(OWNER_KEY) !== pubkey) clearStore(st)
+      st.setItem(OWNER_KEY, pubkey)
+    } catch {
+      // ignore
     }
-    local.setItem(OWNER_KEY, pubkey)
-  } catch {
-    // ignore
   }
+  currentOwner = pubkey
 }
 
 /**

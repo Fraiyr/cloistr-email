@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppShell,
@@ -166,10 +166,13 @@ function MailNav({
 export default function Layout() {
   const { isAuthenticated, user, logout } = useBackendAuth()
   // Drafts saved by another account on this browser are removed before this
-  // one can open them.
-  useEffect(() => {
-    if (user?.pubkey) claimDrafts(user.pubkey)
-  }, [user?.pubkey])
+  // one can open them. This runs during render, not in an effect: a child
+  // page's effects (ComposePage restoring a draft) run before the parent's.
+  const claimedFor = useRef<string | null>(null)
+  if (user?.pubkey && claimedFor.current !== user.pubkey) {
+    claimDrafts(user.pubkey)
+    claimedFor.current = user.pubkey
+  }
   const navigate = useNavigate()
   const location = useLocation()
   const isMobile = useIsMobile()

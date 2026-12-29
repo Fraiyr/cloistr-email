@@ -15,6 +15,7 @@ const draft = (subject: string): ComposeDraft => ({
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
+  claimDrafts('alice')
 })
 
 describe('draft autosave privacy', () => {
@@ -53,8 +54,31 @@ describe('draft autosave privacy', () => {
   })
 
   it('drafts of unknown owner (saved before owners were recorded) are removed', () => {
-    saveDraft('email_draft_compose', draft('old'))
+    localStorage.clear()
+    localStorage.setItem('email_draft_compose', JSON.stringify({ v: 1, draft: draft('old') }))
     claimDrafts('alice')
     expect(loadDraft('email_draft_compose')).toBeNull()
+    expect(localStorage.getItem('email_draft_compose')).toBeNull()
+  })
+
+  it('nothing is restored or saved until an account has claimed the drafts', () => {
+    saveDraft('email_draft_compose', draft('alice private'))
+    clearAllDrafts() // sign-out: no owner in this page load
+    localStorage.setItem('email_draft_owner', 'alice')
+    localStorage.setItem('email_draft_compose', JSON.stringify({ v: 1, draft: draft('alice private') }))
+    expect(loadDraft('email_draft_compose')).toBeNull()
+    saveDraft('email_draft_compose', draft('written before claim'))
+    expect(localStorage.getItem('email_draft_compose')).not.toContain('written before claim')
+  })
+
+  it('two tabs: another account claiming localStorage does not unlock this tab\'s session drafts', () => {
+    saveDraft('email_draft_reply_z', draft('Re: Salary review'), { sensitive: true })
+    // Another tab signed out and mallory signed in there: localStorage now
+    // belongs to mallory, but this tab's session store still holds alice's.
+    localStorage.clear()
+    localStorage.setItem('email_draft_owner', 'mallory')
+    claimDrafts('mallory')
+    expect(loadDraft('email_draft_reply_z')).toBeNull()
+    expect(JSON.stringify(Object.assign({}, sessionStorage))).not.toContain('Salary review')
   })
 })
