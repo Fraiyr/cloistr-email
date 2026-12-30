@@ -22,9 +22,13 @@ function firstLine(body: string | undefined): string {
 const received = (m: ThreadMessage) => m.direction === 'received'
 const notDraft = (m: ThreadMessage) => m.direction !== 'draft'
 
+/** Drafts are kept when a conversation is deleted, unless it holds nothing else. */
+const deletable = (messages: ThreadMessage[]) => (messages.some(notDraft) ? messages.filter(notDraft) : messages)
+
 /** The delete question: how much goes, and whose, as anybody can join a conversation. */
 function deleteQuestion(messages: ThreadMessage[]): string {
-  const going = messages.filter(notDraft)
+  const going = deletable(messages)
+  if (!going.some(notDraft)) return 'Delete this unfinished draft?'
   const people = [...new Map(going.map((m) => [m.from.toLowerCase(), m.from])).values()]
   const shown = people.slice(0, 5).join(', ') + (people.length > 5 ? ` and ${people.length - 5} more` : '')
   const count = going.length === 1 ? '1 message' : `${going.length} messages`
@@ -190,7 +194,7 @@ export default function ConversationPage() {
         </button>
         <button
           onClick={() => {
-            if (confirm(deleteQuestion(messages))) deleteMutation.mutate(messages.filter(notDraft).map((m) => m.id))
+            if (confirm(deleteQuestion(messages))) deleteMutation.mutate(deletable(messages).map((m) => m.id))
           }}
           disabled={deleteMutation.isPending}
           className="min-h-[44px] px-3 py-2 text-sm text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 disabled:opacity-50 transition"
@@ -324,7 +328,7 @@ export default function ConversationPage() {
           onClick={() => navigate(`/compose?reply=${answered.id}`)}
           className="min-h-[44px] max-w-full px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover transition text-sm break-all"
         >
-          Reply to {replyRecipients(answered, false).to}
+          Reply to {replyRecipients({ ...answered, own_addresses: response?.data?.own_addresses }, false).to}
         </button>
         {answered.new_participant && (
           <span className="text-xs px-1.5 py-0.5 rounded bg-cloistr-warning/10 text-cloistr-warning">New in this conversation</span>

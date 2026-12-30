@@ -959,6 +959,33 @@ func (h *EmailHandler) ListThreadsV2(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, resp)
 }
 
+// knownParticipants lists who belongs to a conversation: whoever opened it, whom
+// they addressed, and everybody the user has written to in it. Anybody can send
+// a message into a conversation, so writing to it makes nobody known, nor does
+// being copied in by a newcomer.
+func knownParticipants(messages []*email.GetEmailResult, own []string) map[string]bool {
+	known := map[string]bool{}
+	add := func(addrs ...string) {
+		for _, a := range addrs {
+			known[bareAddress(a)] = true
+		}
+	}
+	add(own...)
+	opened := false
+	for _, m := range messages {
+		if m.Direction == "draft" {
+			continue
+		}
+		if !opened || m.Direction == "sent" {
+			add(m.From)
+			add(parseAddressArray(m.To)...)
+			add(parseAddressArray(m.CC)...)
+		}
+		opened = true
+	}
+	return known
+}
+
 // GetThreadV2 handles GET /email/thread/{thread_id}.
 // Returns all messages in the thread oldest first; marks received messages
 // read unless ?peek=1.
@@ -993,30 +1020,11 @@ func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute new_participant: collect the set of addresses seen in earlier
-	// messages' From/To/Cc, then mark a received message as new_participant
-	// if its From address was not seen before.
-	seenAddresses := map[string]struct{}{}
-	addAddressesToSeen := func(msg *email.GetEmailResult) {
-		for _, addr := range parseAddressArray(msg.To) {
-			seenAddresses[bareAddress(addr)] = struct{}{}
-		}
-		for _, addr := range parseAddressArray(msg.CC) {
-			seenAddresses[bareAddress(addr)] = struct{}{}
-		}
-		seenAddresses[bareAddress(msg.From)] = struct{}{}
-	}
-
-	resp := GetThreadResponse{ThreadID: threadID}
+	own := h.emailSvc.OwnAddresses(r.Context(), userNpub)
+	known := knownParticipants(messages, own)
+	resp := GetThreadResponse{ThreadID: threadID, OwnAddresses: own}
 	for _, msg := range messages {
-		// Record new_participant before adding this message's addresses.
-		from := bareAddress(msg.From)
-		isNew := false
-		if msg.Direction == "received" {
-			_, known := seenAddresses[from]
-			isNew = !known
-		}
-		addAddressesToSeen(msg)
+		isNew := msg.Direction == "received" && !known[bareAddress(msg.From)]
 
 		msgResp := ThreadMessageResponse{
 			ID:                       msg.ID,

@@ -47,7 +47,7 @@ vi.mock('../lib/api', async (orig) => {
       get: async () => {
         state.gets++
         state.messages = state.messages.map((m) => (m.direction === 'sent' ? m : { ...m, read_at: m.read_at ?? now }))
-        return { data: { thread_id: 't1', messages: state.messages } }
+        return { data: { thread_id: 't1', messages: state.messages, own_addresses: ['alias@cloistr.xyz'] } }
       },
       peek: async () => {
         state.peeks++
@@ -141,6 +141,13 @@ describe('who a reply goes to', () => {
     await composed()
     expect(to()).toBe('alice@example.org')
     expect(box('Write your message...').value).not.toContain('half written')
+  })
+
+  it('never names one of the user\'s own addresses', async () => {
+    await show([msg({ from: ME, to: ['alias@cloistr.xyz', 'bob@example.org'], direction: 'sent' })])
+    press('Reply to bob@example.org')
+    await composed()
+    expect(to()).toBe('bob@example.org')
   })
 
   it('a newcomer is marked beside the button that would answer them', async () => {
@@ -271,6 +278,16 @@ describe('the conversation itself', () => {
     state.arrives = null
     press('Delete')
     await screen.findByText('the inbox')
+    ask.mockRestore()
+  })
+
+  it('a conversation that is only a draft can be deleted', async () => {
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const draft = msg({ from: ME, to: ['bob@example.org'], direction: 'draft' })
+    await show([draft])
+    press('Delete')
+    expect(ask).toHaveBeenCalledWith('Delete this unfinished draft?')
+    await waitFor(() => expect(state.deleted).toEqual([[draft.id]]))
     ask.mockRestore()
   })
 

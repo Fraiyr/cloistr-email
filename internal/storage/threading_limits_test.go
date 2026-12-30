@@ -174,6 +174,20 @@ func TestDeleteThreadTakesOnlyTheMessagesNamed(t *testing.T) {
 	}
 }
 
+// A conversation that holds nothing but a draft can be deleted.
+func TestDeleteThreadOfOnlyADraft(t *testing.T) {
+	db, mb := limitsDB(t, 0x37)
+	ctx := context.Background()
+	draft := mustCreate(t, db, newEmail(mb, "<only@del.test>", "", "me@del.test", "draft"))
+	left, err := db.DeleteThread(ctx, mb, *draft.ThreadID, []string{draft.ID})
+	if err != nil || left != 0 {
+		t.Fatalf("left %d, err %v", left, err)
+	}
+	if ok, err := db.ThreadExists(ctx, mb, *draft.ThreadID); err != nil || ok {
+		t.Errorf("the draft is still there: %v %v", ok, err)
+	}
+}
+
 // A short search word matches ciphertext by accident, so encrypted mail is
 // found by its subject only.
 func TestSearchSkipsCiphertext(t *testing.T) {
