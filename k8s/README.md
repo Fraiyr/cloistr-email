@@ -1,13 +1,16 @@
 # Kubernetes Deployment
 
-This directory contains Kubernetes manifests for deploying Cloistr Email.
+These manifests are an example for running Cloistr Email on your own cluster.
+Cloistr's own staging and production do not use them: see
+[DEPLOYMENT.md](../docs/DEPLOYMENT.md). Bring your own ingress: send `/api`,
+`/health` and `/ready` to `cloistr-email-backend:8080`, the rest to the frontend.
 
 ## Prerequisites
 
 - Kubernetes cluster (1.25+)
 - kubectl configured
 - cert-manager installed (for TLS)
-- nginx ingress controller
+- an ingress controller
 - Prometheus Operator (for monitoring)
 
 ## Quick Deploy
@@ -25,7 +28,6 @@ kubectl apply -f k8s/redis.yaml
 kubectl apply -f k8s/backend-deployment.yaml
 kubectl apply -f k8s/frontend-deployment.yaml
 kubectl apply -f k8s/services.yaml
-kubectl apply -f k8s/ingress.yaml
 kubectl apply -f k8s/hpa.yaml
 kubectl apply -f k8s/monitoring.yaml
 ```
@@ -90,7 +92,6 @@ EOF
 | `backend-deployment.yaml` | Backend API Deployment |
 | `frontend-deployment.yaml` | Frontend UI Deployment |
 | `services.yaml` | Service definitions |
-| `ingress.yaml` | Ingress + Certificate |
 | `hpa.yaml` | Autoscaling + PodDisruptionBudget |
 | `monitoring.yaml` | ServiceMonitor |
 | `kustomization.yaml` | Kustomize configuration |

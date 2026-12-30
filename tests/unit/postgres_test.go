@@ -311,15 +311,27 @@ func TestPostgresCreateEmail(t *testing.T) {
 			IsEncrypted:   true,
 		}
 
+		// CreateEmail runs in one transaction: per-mailbox lock, insert,
+		// thread assignment. No Message-ID or references here, so no
+		// parent or late-parent lookups run.
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock`)).
+			WithArgs(email.MailboxPubkey).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO emails`)).
 			WithArgs(
 				sqlmock.AnyArg(), email.MailboxPubkey, nil, email.FromAddress, email.ToAddress,
 				nil, nil, email.Subject, email.Body, nil,
 				email.IsEncrypted, nil, nil, nil, nil,
 				"sent", "active", "Sent", pq.Array([]string(nil)), nil, nil,
+				nil, nil, nil, nil,
 			).
 			WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).
 				AddRow(now, now))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE emails SET thread_id`)).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 
 		err := postgres.CreateEmail(context.Background(), email)
 		assert.NoError(t, err)
@@ -339,15 +351,27 @@ func TestPostgresCreateEmail(t *testing.T) {
 			Direction:     "received",
 		}
 
+		// CreateEmail runs in one transaction: per-mailbox lock, insert,
+		// thread assignment. No Message-ID or references here, so no
+		// parent or late-parent lookups run.
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock`)).
+			WithArgs(email.MailboxPubkey).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO emails`)).
 			WithArgs(
 				sqlmock.AnyArg(), email.MailboxPubkey, nil, email.FromAddress, email.ToAddress,
 				nil, nil, email.Subject, email.Body, nil,
 				false, nil, nil, nil, nil,
 				"received", "active", "INBOX", pq.Array([]string(nil)), nil, nil,
+				nil, nil, nil, nil,
 			).
 			WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).
 				AddRow(now, now))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE emails SET thread_id`)).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 
 		err := postgres.CreateEmail(context.Background(), email)
 		assert.NoError(t, err)
@@ -364,15 +388,27 @@ func TestPostgresCreateEmail(t *testing.T) {
 			Direction:     "draft",
 		}
 
+		// CreateEmail runs in one transaction: per-mailbox lock, insert,
+		// thread assignment. No Message-ID or references here, so no
+		// parent or late-parent lookups run.
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock`)).
+			WithArgs(email.MailboxPubkey).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO emails`)).
 			WithArgs(
 				sqlmock.AnyArg(), email.MailboxPubkey, nil, email.FromAddress, email.ToAddress,
 				nil, nil, email.Subject, email.Body, nil,
 				false, nil, nil, nil, nil,
 				"draft", "active", "Drafts", pq.Array([]string(nil)), nil, nil,
+				nil, nil, nil, nil,
 			).
 			WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).
 				AddRow(now, now))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE emails SET thread_id`)).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 
 		err := postgres.CreateEmail(context.Background(), email)
 		assert.NoError(t, err)

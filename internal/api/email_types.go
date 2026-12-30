@@ -190,6 +190,11 @@ type GetEmailResponseV2 struct {
 	// Nostr signature verification (RFC-002)
 	NostrVerified   bool   `json:"nostr_verified"`
 	NostrVerifiedAt string `json:"nostr_verified_at,omitempty"`
+
+	// Conversation (migration 015). ThreadID opens /email/thread/{id};
+	// SenderCheck is nostr, domain, failed or none, absent for older mail.
+	ThreadID    string `json:"thread_id,omitempty"`
+	SenderCheck string `json:"sender_check,omitempty"`
 }
 
 // EncryptionCapabilityResponse describes a user's encryption capabilities
@@ -269,4 +274,68 @@ type UnifiedAddressResponse struct {
 
 	// Verified indicates if the address is verified
 	Verified bool `json:"verified"`
+}
+
+// ThreadSummaryResponse is one row in a group=thread list response.
+type ThreadSummaryResponse struct {
+	ThreadID       string   `json:"thread_id"`
+	MessageCount   int      `json:"message_count"`
+	UnreadCount    int      `json:"unread_count"`
+	Participants   []string `json:"participants"`
+	ID             string   `json:"id"`
+	From           string   `json:"from"`
+	To             string   `json:"to"`
+	Subject        string   `json:"subject"`
+	Folder         string   `json:"folder"`
+	CreatedAt      string   `json:"created_at"`
+	ReadAt         string   `json:"read_at,omitempty"`
+	IsEncrypted    bool     `json:"is_encrypted"`
+	SenderCheck    string   `json:"sender_check,omitempty"`
+	Labels         []string `json:"labels,omitempty"`
+	HasAttachments bool     `json:"has_attachments"`
+	NostrVerified  bool     `json:"nostr_verified"`
+}
+
+// ListThreadsResponse is the response for GET /email?group=thread.
+type ListThreadsResponse struct {
+	Threads []ThreadSummaryResponse `json:"threads"`
+	Total   int                     `json:"total"`
+	Page    int                     `json:"page"`
+	Limit   int                     `json:"limit"`
+}
+
+// ThreadMessageResponse is one message inside GET /email/thread/{id}.
+// Same shape as GetEmailResponseV2 minus attachment content, plus new_participant.
+type ThreadMessageResponse struct {
+	ID                       string   `json:"id"`
+	From                     string   `json:"from"`
+	To                       []string `json:"to"`
+	CC                       []string `json:"cc,omitempty"`
+	Subject                  string   `json:"subject"`
+	Body                     string   `json:"body,omitempty"`
+	HTMLBody                 string   `json:"html_body,omitempty"`
+	EncryptedBody            string   `json:"encrypted_body,omitempty"`
+	IsEncrypted              bool     `json:"is_encrypted"`
+	EncryptionMode           string   `json:"encryption_mode,omitempty"`
+	RequiresClientDecryption bool     `json:"requires_client_decryption"`
+	SenderPubkey             string   `json:"sender_pubkey,omitempty"`
+	MessageID                string   `json:"message_id,omitempty"`
+	InReplyTo                string   `json:"in_reply_to,omitempty"`
+	References               string   `json:"references,omitempty"`
+	ThreadID                 string   `json:"thread_id"`
+	SenderCheck              string   `json:"sender_check,omitempty"`
+	NewParticipant           bool     `json:"new_participant"`
+	Folder                   string   `json:"folder"`
+	Labels                   []string `json:"labels,omitempty"`
+	Attachments              []AttachmentResponseV2 `json:"attachments,omitempty"`
+	NostrVerified            bool     `json:"nostr_verified"`
+	NostrVerifiedAt          string   `json:"nostr_verified_at,omitempty"`
+	CreatedAt                string   `json:"created_at"`
+	ReadAt                   string   `json:"read_at,omitempty"`
+}
+
+// GetThreadResponse is the response for GET /email/thread/{id}.
+type GetThreadResponse struct {
+	ThreadID string                  `json:"thread_id"`
+	Messages []ThreadMessageResponse `json:"messages"`
 }

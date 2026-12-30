@@ -12,7 +12,6 @@ resources:
 - backend-deployment.yaml
 - frontend-deployment.yaml
 - services.yaml
-- ingress.yaml
 - hpa.yaml
 - monitoring.yaml
 

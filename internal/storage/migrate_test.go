@@ -330,8 +330,8 @@ func TestMigration016OnlyWidensReceivedTextOnProduction(t *testing.T) {
 	db := freshDB(t)
 	ctx := context.Background()
 	loadFixture(t, db, "testdata/prod_email_schema_20261006.sql")
-	if err := migratorThrough(t, db, "014_attachment_blob_key").Run(ctx); err != nil {
-		t.Fatalf("run through 014 against production schema: %v", err)
+	if err := migratorThrough(t, db, "015_conversation_threads").Run(ctx); err != nil {
+		t.Fatalf("run through 015 against production schema: %v", err)
 	}
 	before := schemaObjects(t, db)
 	if err := migratorThrough(t, db, "016_widen_received_text").Run(ctx); err != nil {
@@ -347,6 +347,24 @@ func TestMigration016OnlyWidensReceivedTextOnProduction(t *testing.T) {
 	}
 	if len(removed) != len(want) || !slices.Equal(added, want) {
 		t.Fatalf("016 changed more or less than five column types:\nremoved %q\nadded %q", removed, added)
+	}
+}
+
+// Migration 017 adds exactly the nullable to_list column.
+func TestMigration017AddsOnlyToListOnProduction(t *testing.T) {
+	db := freshDB(t)
+	ctx := context.Background()
+	loadFixture(t, db, "testdata/prod_email_schema_20261006.sql")
+	if err := migratorThrough(t, db, "016_widen_received_text").Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := schemaObjects(t, db)
+	if err := migratorThrough(t, db, "017_email_to_list").Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	removed, added := schemaDiff(before, schemaObjects(t, db))
+	if len(removed) != 0 || !slices.Equal(added, []string{"column emails.to_list text null=YES default=-"}) {
+		t.Fatalf("017 changed more or less than emails.to_list:\nremoved %q\nadded %q", removed, added)
 	}
 }
 

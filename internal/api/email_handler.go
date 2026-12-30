@@ -4,7 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"net/http"
+	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
 )
@@ -259,7 +263,8 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 	resp := GetEmailResponseV2{
 		ID:                       result.ID,
 		From:                     result.From,
-		To:                       []string{result.To},
+		To:                       parseAddressArray(result.To),
+		CC:                       parseAddressArray(result.CC),
 		Subject:                  result.Subject,
 		Body:                     result.Body,
 		HTMLBody:                 result.HTMLBody,
@@ -276,9 +281,8 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		Attachments:              attachments,
 		CreatedAt:                result.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		NostrVerified:            result.NostrVerified,
-	}
-	if result.CC != "" {
-		resp.CC = []string{result.CC}
+		ThreadID:                 result.ThreadID,
+		SenderCheck:              result.SenderCheck,
 	}
 
 	if result.ReadAt != nil {
@@ -299,6 +303,39 @@ func derefString(s *string) string {
 	return *s
 }
 
+// parseAddressArray splits a stored address list into single addresses. Never
+// nil, so the JSON is always an array.
+func parseAddressArray(s string) []string {
+	out := []string{}
+	if addrs, err := mail.ParseAddressList(s); err == nil {
+		for _, a := range addrs {
+			if a.Name == "" {
+				out = append(out, a.Address)
+				continue
+			}
+			// Quoted, so a comma in a name cannot split it into two recipients.
+			name := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a.Name)
+			out = append(out, fmt.Sprintf(`"%s" <%s>`, name, a.Address))
+		}
+		return out
+	}
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// bareAddress is the lower-case address alone, for comparing people whose
+// display name varies between messages.
+func bareAddress(s string) string {
+	if a, err := mail.ParseAddress(s); err == nil {
+		s = a.Address
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 // notEncryptedText answers a send marked as encrypted whose content is not. The
 // user cannot act on the reason, only on their signer.
 const notEncryptedText = "Your message was not encrypted properly, so it was not sent. Reconnect your signer or reload the page, then try again."
@@ -317,13 +354,58 @@ func attachmentList(atts []storage.Attachment) []AttachmentResponseV2 {
 	return out
 }
 
-// ListEmailsV2 lists emails for the authenticated user
+// listFilter reads the list filters from the query string. The message list and
+// the conversation list share it, so both understand the same filters.
+func listFilter(query url.Values) *storage.EmailFilter {
+	filter := &storage.EmailFilter{
+		Direction:   query.Get("direction"),
+		Status:      query.Get("status"),
+		Folder:      query.Get("folder"),
+		Search:      query.Get("search"),
+		FromAddress: query.Get("from"),
+		ToAddress:   query.Get("to"),
+		InReplyTo:   query.Get("in_reply_to"),
+	}
+	if v := query.Get("label"); v != "" {
+		filter.Labels = []string{v}
+	}
+	yes, no := true, false
+	switch query.Get("unread") {
+	case "true":
+		filter.Unread = &yes
+	case "false":
+		filter.Unread = &no
+	}
+	if query.Get("starred") == "true" {
+		filter.Starred = &yes
+	}
+	if query.Get("has_attachment") == "true" {
+		filter.HasAttachment = &yes
+	}
+	// RFC3339 or YYYY-MM-DD; anything else is ignored.
+	if t, err := parseDate(query.Get("before")); err == nil {
+		filter.Before = &t
+	}
+	if t, err := parseDate(query.Get("after")); err == nil {
+		filter.After = &t
+	}
+	return filter
+}
+
+// ListEmailsV2 lists emails for the authenticated user, or threads when
+// group=thread is set.
 func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 	h.logger.Debug("ListEmailsV2: processing request")
 
 	userNpub := getUserID(r.Context())
 	if userNpub == "" {
 		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	// Delegate to thread listing when group=thread is requested.
+	if r.URL.Query().Get("group") == "thread" {
+		h.ListThreadsV2(w, r)
 		return
 	}
 
@@ -344,50 +426,7 @@ func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Filter — base fields
-	filter := &storage.EmailFilter{
-		Direction:   query.Get("direction"),
-		Status:      query.Get("status"),
-		Folder:      query.Get("folder"),
-		Search:      query.Get("search"),
-		FromAddress: query.Get("from"),
-		ToAddress:   query.Get("to"),
-		InReplyTo:   query.Get("in_reply_to"),
-	}
-
-	// Single-label filter: ?label=<value> matches emails that carry that label.
-	if v := query.Get("label"); v != "" {
-		filter.Labels = []string{v}
-	}
-
-	// Boolean filter params
-	if v := query.Get("unread"); v == "true" {
-		t := true
-		filter.Unread = &t
-	} else if v == "false" {
-		f := false
-		filter.Unread = &f
-	}
-	if v := query.Get("starred"); v == "true" {
-		t := true
-		filter.Starred = &t
-	}
-	if v := query.Get("has_attachment"); v == "true" {
-		t := true
-		filter.HasAttachment = &t
-	}
-
-	// Date-range params (RFC3339 or YYYY-MM-DD)
-	if v := query.Get("before"); v != "" {
-		if t, err := parseDate(v); err == nil {
-			filter.Before = &t
-		}
-	}
-	if v := query.Get("after"); v != "" {
-		if t, err := parseDate(v); err == nil {
-			filter.After = &t
-		}
-	}
+	filter := listFilter(query)
 
 	emails, total, err := h.emailSvc.ListEmails(r.Context(), userNpub, filter, listOptions(page, limit))
 	if err != nil {
@@ -815,4 +854,303 @@ func listOptions(page, limit int) storage.ListOptions {
 		OrderBy:   "created_at",
 		OrderDesc: true,
 	}
+}
+
+// ============================================================================
+// Thread handlers (migration 015)
+// ============================================================================
+
+// isValidUUID returns true if s is a standard UUID (any variant/version).
+// A thread_id that is not a valid UUID is a 404 before any DB access.
+func isValidUUID(s string) bool {
+	_, err := uuid.Parse(s)
+	return err == nil
+}
+
+// ListThreadsV2 handles GET /email?group=thread.
+// Returns one ThreadSummaryResponse per conversation.
+func (h *EmailHandler) ListThreadsV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	query := r.URL.Query()
+	page := 1
+	limit := 25
+	if p := query.Get("page"); p != "" {
+		if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	if l := query.Get("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 100 {
+			limit = parsed
+		}
+	}
+
+	filter := listFilter(query)
+	if filter.Folder == "" {
+		filter.Folder = "INBOX"
+	}
+
+	opts := storage.ListOptions{
+		Limit:     limit,
+		Offset:    (page - 1) * limit,
+		OrderDesc: true,
+	}
+
+	// Get mailbox pubkey from npub.
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	summaries, total, err := h.emailSvc.DB().ListThreads(r.Context(), mailboxPubkey, filter, opts)
+	if err != nil {
+		h.logger.Error("Failed to list threads", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to list threads").WriteResponse(w)
+		return
+	}
+
+	resp := ListThreadsResponse{
+		Threads: make([]ThreadSummaryResponse, 0, len(summaries)),
+		Total:   total,
+		Page:    page,
+		Limit:   limit,
+	}
+	for _, s := range summaries {
+		ts := ThreadSummaryResponse{
+			ThreadID:       s.ThreadID,
+			MessageCount:   s.MessageCount,
+			UnreadCount:    s.UnreadCount,
+			Participants:   s.Participants,
+			ID:             s.ID,
+			From:           s.FromAddress,
+			To:             s.To,
+			Subject:        s.Subject,
+			Folder:         s.Folder,
+			CreatedAt:      s.CreatedAt.Format("2006-01-02T15:04:05Z"),
+			IsEncrypted:    s.IsEncrypted,
+			Labels:         s.Labels,
+			HasAttachments: s.HasAttachments,
+			NostrVerified:  s.NostrVerified,
+		}
+		if s.ReadAt != nil {
+			ts.ReadAt = s.ReadAt.Format("2006-01-02T15:04:05Z")
+		}
+		if s.SenderCheck != nil {
+			ts.SenderCheck = *s.SenderCheck
+		}
+		if ts.Participants == nil {
+			ts.Participants = []string{}
+		}
+		if ts.Labels == nil {
+			ts.Labels = []string{}
+		}
+		resp.Threads = append(resp.Threads, ts)
+	}
+
+	h.respondJSON(w, http.StatusOK, resp)
+}
+
+// GetThreadV2 handles GET /email/thread/{thread_id}.
+// Returns all messages in the thread oldest first; marks received messages
+// read unless ?peek=1.
+func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	threadID := mux.Vars(r)["thread_id"]
+	if !isValidUUID(threadID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	peek := r.URL.Query().Get("peek") == "1"
+
+	// GetThreadMessages handles mailbox resolution, mark-read, body-field
+	// resolution (storedMode / htmlBodyFor / server-side decrypt), and
+	// attachment loading. Using it here keeps GetThreadV2 and GetEmailV2
+	// on the same code path so they cannot drift.
+	messages, err := h.emailSvc.GetThreadMessages(r.Context(), userNpub, threadID, peek)
+	if err != nil {
+		h.logger.Error("Failed to get thread messages", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to get thread").WriteResponse(w)
+		return
+	}
+
+	if len(messages) == 0 {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	// Compute new_participant: collect the set of addresses seen in earlier
+	// messages' From/To/Cc, then mark a received message as new_participant
+	// if its From address was not seen before.
+	seenAddresses := map[string]struct{}{}
+	addAddressesToSeen := func(msg *email.GetEmailResult) {
+		for _, addr := range parseAddressArray(msg.To) {
+			seenAddresses[bareAddress(addr)] = struct{}{}
+		}
+		for _, addr := range parseAddressArray(msg.CC) {
+			seenAddresses[bareAddress(addr)] = struct{}{}
+		}
+		seenAddresses[bareAddress(msg.From)] = struct{}{}
+	}
+
+	resp := GetThreadResponse{ThreadID: threadID}
+	for _, msg := range messages {
+		// Record new_participant before adding this message's addresses.
+		from := bareAddress(msg.From)
+		isNew := false
+		if msg.Direction == "received" {
+			_, known := seenAddresses[from]
+			isNew = !known
+		}
+		addAddressesToSeen(msg)
+
+		msgResp := ThreadMessageResponse{
+			ID:                       msg.ID,
+			From:                     msg.From,
+			To:                       parseAddressArray(msg.To),
+			CC:                       parseAddressArray(msg.CC),
+			Subject:                  msg.Subject,
+			Body:                     msg.Body,
+			HTMLBody:                 msg.HTMLBody,
+			EncryptedBody:            msg.EncryptedBody,
+			IsEncrypted:              msg.IsEncrypted,
+			EncryptionMode:           string(msg.EncryptionMode),
+			RequiresClientDecryption: msg.RequiresClientDecryption,
+			SenderPubkey:             msg.SenderPubkey,
+			MessageID:                msg.MessageID,
+			InReplyTo:                msg.InReplyTo,
+			References:               msg.References,
+			ThreadID:                 threadID,
+			SenderCheck:              msg.SenderCheck,
+			NewParticipant:           isNew,
+			Folder:                   msg.Folder,
+			Labels:                   msg.Labels,
+			Attachments:              attachmentList(msg.Attachments),
+			NostrVerified:            msg.NostrVerified,
+			CreatedAt:                msg.CreatedAt.Format("2006-01-02T15:04:05Z"),
+		}
+		if msg.ReadAt != nil {
+			msgResp.ReadAt = msg.ReadAt.Format("2006-01-02T15:04:05Z")
+		}
+		if msg.NostrVerifiedAt != nil {
+			msgResp.NostrVerifiedAt = msg.NostrVerifiedAt.Format("2006-01-02T15:04:05Z")
+		}
+		if msgResp.Labels == nil {
+			msgResp.Labels = []string{}
+		}
+		resp.Messages = append(resp.Messages, msgResp)
+	}
+
+	h.respondJSON(w, http.StatusOK, resp)
+}
+
+// PatchThreadActionV2 handles PATCH /email/thread/{thread_id}/read,
+// .../unread, and .../archive. The action is derived from the last path
+// segment (registered as three separate literal routes, not a {action} var).
+func (h *EmailHandler) PatchThreadActionV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	vars := mux.Vars(r)
+	threadID := vars["thread_id"]
+
+	// Derive action from the final path segment.
+	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
+	action := parts[len(parts)-1]
+
+	if !isValidUUID(threadID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	exists, err := h.emailSvc.DB().ThreadExists(r.Context(), mailboxPubkey, threadID)
+	if err != nil {
+		h.logger.Error("Failed to look up thread", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to look up thread").WriteResponse(w)
+		return
+	}
+	if !exists {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	switch action {
+	case "read":
+		err = h.emailSvc.DB().MarkThreadRead(r.Context(), mailboxPubkey, threadID)
+	case "unread":
+		err = h.emailSvc.DB().MarkThreadUnread(r.Context(), mailboxPubkey, threadID)
+	case "archive":
+		err = h.emailSvc.DB().ArchiveThread(r.Context(), mailboxPubkey, threadID)
+	default:
+		errors.BadRequest("VALIDATION_FAILED", "action must be read, unread, or archive").WriteResponse(w)
+		return
+	}
+
+	if err != nil {
+		h.logger.Error("Failed to apply thread action", zap.String("action", action), zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to apply action").WriteResponse(w)
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": action})
+}
+
+// DeleteThreadV2 handles DELETE /email/thread/{thread_id}.
+func (h *EmailHandler) DeleteThreadV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+
+	threadID := mux.Vars(r)["thread_id"]
+	if !isValidUUID(threadID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	mailboxPubkey, err := h.emailSvc.ResolveMailboxPubkey(r.Context(), userNpub)
+	if err != nil || mailboxPubkey == "" {
+		errors.InternalError("INTERNAL_ERROR", "failed to resolve mailbox").WriteResponse(w)
+		return
+	}
+
+	exists, err := h.emailSvc.DB().ThreadExists(r.Context(), mailboxPubkey, threadID)
+	if err != nil {
+		h.logger.Error("Failed to look up thread", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to look up thread").WriteResponse(w)
+		return
+	}
+	if !exists {
+		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	if err := h.emailSvc.DB().DeleteThread(r.Context(), mailboxPubkey, threadID); err != nil {
+		h.logger.Error("Failed to delete thread", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to delete thread").WriteResponse(w)
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

@@ -587,7 +587,17 @@ func defaultAttachmentName(mediaType string, n int) string {
 // receivedRecord builds the stored row for an inbound message delivered to
 // recipient's mailbox (pubkey). Split out of storeForRecipient so what is kept
 // from a parsed message can be tested without a database.
-func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResult *VerificationResult) *storage.Email {
+//
+// spfResult and dkimResult are the receipt-time verification outcomes; either
+// may be nil when that check was not configured. sender_check is derived from
+// them (and from verifyResult.Valid) using storage.ComputeSenderCheck.
+func receivedRecord(
+	parsed *ParsedMessage,
+	recipient, pubkey string,
+	verifyResult *VerificationResult,
+	spfResult *transport.SPFCheckResult,
+	dkimResult *transport.DKIMVerificationResult,
+) *storage.Email {
 	email := &storage.Email{
 		MailboxPubkey: pubkey,
 		FromAddress:   storableText(parsed.From),
@@ -617,6 +627,13 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 		email.HTMLBody = &htmlBody
 	}
 
+	// ToAddress is the address this copy was delivered to; ToList is everyone
+	// the sender addressed, which reply-all needs.
+	if len(parsed.To) > 0 {
+		toList := storableText(strings.Join(parsed.To, ", "))
+		email.ToList = &toList
+	}
+
 	if len(parsed.CC) > 0 {
 		cc := storableText(strings.Join(parsed.CC, ", "))
 		email.CC = &cc
@@ -637,8 +654,10 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 	}
 
 	// Set verification status
+	nostrVerified := false
 	if verifyResult != nil {
 		email.NostrVerified = verifyResult.Valid
+		nostrVerified = verifyResult.Valid
 		if verifyResult.Reason != "" {
 			reason := storableText(verifyResult.Reason)
 			email.NostrVerificationError = &reason
@@ -648,6 +667,11 @@ func receivedRecord(parsed *ParsedMessage, recipient, pubkey string, verifyResul
 			email.NostrVerifiedAt = &now
 		}
 	}
+
+	// sender_check: derive from Nostr, SPF and DKIM results.
+	sc := storage.ComputeSenderCheck(nostrVerified, spfResult, dkimResult)
+	email.SenderCheck = &sc
+
 	return email
 }
 
@@ -670,7 +694,12 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 		return fmt.Errorf("failed to ensure mailbox: %w", err)
 	}
 
-	email := receivedRecord(parsed, recipient, pubkey, verifyResult)
+	// Extract SPF/DKIM results from context (set by transport/inbound.go before
+	// calling HandleMessage).
+	spfResult := transport.GetSPFResult(ctx)
+	dkimResult := transport.GetDKIMResult(ctx)
+
+	email := receivedRecord(parsed, recipient, pubkey, verifyResult, spfResult, dkimResult)
 
 	id, delivered, err := p.chooseMessageID(ctx, email, parsed)
 	if err != nil {

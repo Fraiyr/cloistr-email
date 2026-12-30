@@ -93,7 +93,11 @@ func TestReceivedEncryptedMailContract(t *testing.T) {
 		for k, v := range map[string]any{"id": "received-encrypted", "created_at": "2026-12-29T10:00:00Z", "read_at": "2026-12-29T10:05:00Z"} {
 			got[k] = v
 		}
-		delete(got, "message_id")
+		// message_id and thread_id are per message; sender_check exists only for
+		// mail received since migration 015.
+		for _, k := range []string{"message_id", "thread_id", "sender_check"} {
+			delete(got, k)
+		}
 		answers = append(answers, got)
 	}
 	if !reflect.DeepEqual(answers[0], answers[1]) {

@@ -67,6 +67,22 @@ func main() {
 		logger.Fatal("Failed to run migrations", zap.Error(err))
 	}
 
+	// Backfill conversation thread IDs for rows stored without one: rows from
+	// before migration 015, and rows an older replica writes during a rolling
+	// deploy. Runs at startup and every 10 minutes; an advisory lock lets one
+	// replica run it at a time, and with nothing to do it is one index probe.
+	// Logs counts only, never ids or addresses.
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			if err := db.BackfillThreads(context.Background()); err != nil {
+				logger.Error("thread backfill failed", zap.Error(err))
+			}
+			<-ticker.C
+		}
+	}()
+
 	// Initialize Redis for session management
 	sessionStore, err := storage.NewRedisSessionStore(cfg.RedisURL, logger)
 	if err != nil {
@@ -527,8 +543,15 @@ func buildRouter(
 	emailV2Routes.HandleFunc("/drafts", emailHandler.CreateDraftV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts/{id}", emailHandler.UpdateDraftV2).Methods("PUT")
 	emailV2Routes.HandleFunc("", emailHandler.ListEmailsV2).Methods("GET")
-	// Before /{id}, or mux would treat "stats" as an email id.
+	// Before /{id}, or mux would treat "stats" / "thread" as an email id.
 	emailV2Routes.HandleFunc("/stats", emailHandler.EmailStatsV2).Methods("GET")
+	// Thread endpoints: registered before /{id} so mux matches "thread" as a
+	// literal path segment, not as an email id.
+	emailV2Routes.HandleFunc("/thread/{thread_id}", emailHandler.GetThreadV2).Methods("GET")
+	emailV2Routes.HandleFunc("/thread/{thread_id}/read", emailHandler.PatchThreadActionV2).Methods("PATCH")
+	emailV2Routes.HandleFunc("/thread/{thread_id}/unread", emailHandler.PatchThreadActionV2).Methods("PATCH")
+	emailV2Routes.HandleFunc("/thread/{thread_id}/archive", emailHandler.PatchThreadActionV2).Methods("PATCH")
+	emailV2Routes.HandleFunc("/thread/{thread_id}", emailHandler.DeleteThreadV2).Methods("DELETE")
 	emailV2Routes.HandleFunc("/{id}", emailHandler.GetEmailV2).Methods("GET")
 	emailV2Routes.HandleFunc("/{id}", emailHandler.DeleteEmailV2).Methods("DELETE")
 	emailV2Routes.HandleFunc("/{id}/archive", emailHandler.ArchiveEmailV2).Methods("PATCH")
