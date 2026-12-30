@@ -60,6 +60,9 @@ vi.mock('../lib/api', async (orig) => ({
     },
     updateDraft: async (id: string, req: ServerDraftRequest) => (updated.push({ id, req }), { data: { id, updated_at: '' } }),
     delete: async (id: string) => (deleted.push(id), { data: {} }),
+    // Post-send draft cleanup now hard-deletes via DELETE /email/drafts/{id}
+    // (ComposePage no longer calls emailAPI.delete for this).
+    deleteDraft: async (id: string) => (deleted.push(id), { data: {} }),
     get: async (id: string) => (fetched.push(id), { data: draftGone ? null : { id, to: ['resumed@cloistr.xyz'], subject: 'Resumed subject', body: 'Resumed body', is_encrypted: false } }),
     send: async () => ({ data: { status: 'sent' } }),
   },

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { threadAPI, type ThreadMessage } from '../lib/api'
+import { emailAPI, threadAPI, type ThreadMessage } from '../lib/api'
 import AttachmentList from '../components/AttachmentList'
 import MessageBody from '../components/MessageBody'
+import UndoToast from '../components/UndoToast'
 import { clientModeSigner } from '../lib/client-signer'
 import { messageText, replyRecipients } from '../lib/email-compose'
 import { openMessage } from '../lib/open-message'
@@ -28,7 +29,7 @@ const deletable = (messages: ThreadMessage[]) => (messages.some(notDraft) ? mess
 /** The delete question: how much goes, and whose, as anybody can join a conversation. */
 function deleteQuestion(messages: ThreadMessage[]): string {
   const going = deletable(messages)
-  if (!going.some(notDraft)) return 'Delete this unfinished draft?'
+  if (!going.some(notDraft)) return 'Delete this unfinished draft? This cannot be undone.'
   const people = [...new Map(going.map((m) => [m.from.toLowerCase(), m.from])).values()]
   const shown = people.slice(0, 5).join(', ') + (people.length > 5 ? ` and ${people.length - 5} more` : '')
   const count = going.length === 1 ? '1 message' : `${going.length} messages`
@@ -41,6 +42,7 @@ export default function ConversationPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
+  const [showUndo, setShowUndo] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [expandAll, setExpandAll] = useState(false)
   const [decrypted, setDecrypted] = useState<Record<string, { body: string; subject?: string }>>({})
@@ -98,13 +100,27 @@ export default function ConversationPage() {
     },
   })
 
+  // Deletes the whole conversation at once (moves every message to Trash).
+  // Stays on the page; the Undo toast decides when to leave.
   const deleteMutation = useMutation({
     // Only what the user was asked about: a message may arrive meanwhile.
     mutationFn: (ids: string[]) => (threadId ? threadAPI.delete(threadId, ids) : Promise.reject('No thread id')),
     onSuccess: ({ data }) => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
       if (data.remaining > 0) queryClient.invalidateQueries({ queryKey: ['thread', threadId] })
+      // A draft does not go to Trash, so there is nothing to undo.
+      if (messages.some(notDraft)) setShowUndo(true)
       else navigate('/inbox')
+    },
+  })
+
+  // Trash lists messages singly, so each one deleted is restored by itself.
+  const undoMutation = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => emailAPI.restore(id))),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      queryClient.invalidateQueries({ queryKey: ['thread', threadId] })
+      setShowUndo(false)
     },
   })
 
@@ -140,6 +156,7 @@ export default function ConversationPage() {
     readMutation.isError && `Could not mark the conversation ${readMutation.variables ? 'read' : 'unread'}.`,
     archiveMutation.isError && 'Could not archive the conversation.',
     deleteMutation.isError && 'Could not delete the conversation.',
+    undoMutation.isError && 'Could not bring every message back; the rest are in Trash.',
   ].filter(Boolean)
 
   if (isLoading) {
@@ -213,6 +230,21 @@ export default function ConversationPage() {
         <div role="status" className="mx-4 mt-2 p-3 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">
           A new message arrived in this conversation, so it was not deleted. The messages you saw before are gone.
         </div>
+      )}
+
+      {showUndo && (
+        <UndoToast
+          message="Moved to Trash"
+          onUndo={() => {
+            const ids = deleteMutation.variables ?? []
+            deleteMutation.reset()
+            undoMutation.mutate(ids)
+          }}
+          onDismiss={() => {
+            setShowUndo(false)
+            if (deleteMutation.data?.data.remaining === 0) navigate('/inbox')
+          }}
+        />
       )}
 
       <div className="p-4 space-y-2">

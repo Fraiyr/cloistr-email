@@ -135,17 +135,26 @@ func authorizationHeader(event *nostr.Event) (string, error) {
 // user and must not sign on their behalf). It must be validly signed by
 // pubkey, authorize exactly the "upload" verb for hash, and not be expired.
 func ValidateUploadAuth(ev *nostr.Event, pubkey, hash string, now time.Time) error {
+	return validateAuth(ev, "upload", pubkey, hash, now)
+}
+
+// ValidateDeleteAuth is ValidateUploadAuth for the "delete" verb.
+func ValidateDeleteAuth(ev *nostr.Event, pubkey, hash string, now time.Time) error {
+	return validateAuth(ev, "delete", pubkey, hash, now)
+}
+
+func validateAuth(ev *nostr.Event, verb, pubkey, hash string, now time.Time) error {
 	if ev == nil {
-		return fmt.Errorf("blossom: no upload authorization")
+		return fmt.Errorf("blossom: no %s authorization", verb)
 	}
 	if ev.Kind != authEventKind {
-		return fmt.Errorf("blossom: upload authorization has kind %d, want %d", ev.Kind, authEventKind)
+		return fmt.Errorf("blossom: %s authorization has kind %d, want %d", verb, ev.Kind, authEventKind)
 	}
 	if ev.PubKey != pubkey {
-		return fmt.Errorf("blossom: upload authorization is signed by another key")
+		return fmt.Errorf("blossom: %s authorization is signed by another key", verb)
 	}
 	if ok, err := ev.CheckSignature(); err != nil || !ok {
-		return fmt.Errorf("blossom: upload authorization signature is invalid")
+		return fmt.Errorf("blossom: %s authorization signature is invalid", verb)
 	}
 	var verbOK, hashOK, expOK bool
 	for _, t := range ev.Tags {
@@ -154,7 +163,7 @@ func ValidateUploadAuth(ev *nostr.Event, pubkey, hash string, now time.Time) err
 		}
 		switch t[0] {
 		case "t":
-			verbOK = verbOK || t[1] == "upload"
+			verbOK = verbOK || t[1] == verb
 		case "x":
 			hashOK = hashOK || t[1] == hash
 		case "expiration":
@@ -166,18 +175,19 @@ func ValidateUploadAuth(ev *nostr.Event, pubkey, hash string, now time.Time) err
 	}
 	switch {
 	case !verbOK:
-		return fmt.Errorf("blossom: upload authorization is not for upload")
+		return fmt.Errorf("blossom: %[1]s authorization is not for %[1]s", verb)
 	case !hashOK:
-		return fmt.Errorf("blossom: upload authorization does not cover this blob")
+		return fmt.Errorf("blossom: %s authorization does not cover this blob", verb)
 	case !expOK:
-		return fmt.Errorf("blossom: upload authorization is expired or has no expiration")
+		return fmt.Errorf("blossom: %s authorization is expired or has no expiration", verb)
 	}
 	return nil
 }
 
-// presignedAuthSigner replays one client-signed upload authorization. It can
-// authorize only the upload of the blob it was signed for, and nothing else.
+// presignedAuthSigner replays one client-signed authorization. It can
+// authorize only the verb and the blob it was signed for, and nothing else.
 type presignedAuthSigner struct {
+	verb  string
 	event *nostr.Event
 	hash  string
 }
@@ -186,13 +196,19 @@ type presignedAuthSigner struct {
 // own signed authorization for uploading hash. Validate it first with
 // ValidateUploadAuth.
 func NewPresignedUploadAuth(event *nostr.Event, hash string) AuthSigner {
-	return &presignedAuthSigner{event: event, hash: hash}
+	return &presignedAuthSigner{verb: "upload", event: event, hash: hash}
+}
+
+// NewPresignedDeleteAuth is NewPresignedUploadAuth for deleting hash. One
+// authorization per blob: Blossom reads only the last one an event names.
+func NewPresignedDeleteAuth(event *nostr.Event, hash string) AuthSigner {
+	return &presignedAuthSigner{verb: "delete", event: event, hash: hash}
 }
 
 // SignAuth implements AuthSigner.
 func (s *presignedAuthSigner) SignAuth(_ context.Context, verb string, hashes []string, _ time.Time) (*nostr.Event, error) {
-	if verb != "upload" || len(hashes) != 1 || hashes[0] != s.hash {
-		return nil, fmt.Errorf("blossom: client authorization covers only uploading %s", s.hash)
+	if verb != s.verb || len(hashes) != 1 || hashes[0] != s.hash {
+		return nil, fmt.Errorf("blossom: client authorization covers only %s of %s", s.verb, s.hash)
 	}
 	return s.event, nil
 }

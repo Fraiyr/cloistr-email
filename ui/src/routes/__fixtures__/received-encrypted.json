@@ -14,6 +14,7 @@
   "read_at": "2026-12-29T10:05:00Z",
   "requires_client_decryption": true,
   "sender_pubkey": "8089ca37a0b1e3f786c874343a60adef73716fdbf3cab35c1ffa57dcb0b478c0",
+  "status": "active",
   "subject": "Encrypted message",
   "to": [
     "alice@cloistr.xyz"
