@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const ALICE = 'ab'.repeat(32)
 const BOB = 'cd'.repeat(32)
-const provider = vi.hoisted(() => ({ user: '', logout: vi.fn(), onLogout: () => {} }))
+const provider = vi.hoisted(() => ({ keys: [] as { pubkey: string; name?: string }[], user: '', logout: vi.fn(), onLogout: () => {} }))
 vi.mock('@cloistr/ui/components', async (orig) => ({
   ...(await orig<typeof import('@cloistr/ui/components')>()),
   useBackendAuth: () => ({ isAuthenticated: () => true, user: { pubkey: provider.user }, logout: provider.logout }),
@@ -18,7 +18,7 @@ vi.mock('@cloistr/ui/components', async (orig) => ({
 }))
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
-  useNostrAuth: () => ({ signer: null }),
+  useNostrAuth: () => ({ signer: null, authState: { keys: provider.keys } }),
 }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
@@ -58,6 +58,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   provider.user = ALICE
+  provider.keys = []
   provider.logout.mockClear()
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
 })
@@ -98,6 +99,16 @@ describe('somebody else signs in from another tab', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(visible(bodyBox())).toBe(true)
     expect(bodyBox().value).toBe('alice private words')
+  })
+
+  it('covers open dialogs, and names both identities of one person', async () => {
+    provider.keys = [{ pubkey: ALICE, name: 'Work' }, { pubkey: BOB, name: 'Private' }]
+    await writing()
+    otherTab(BOB)
+    const notice = screen.getByRole('alertdialog')
+    expect(notice.textContent).toContain('This page is for Work; you are now using Private')
+    expect(notice.className).toContain('fixed inset-0')
+    expect(Number(notice.style.zIndex)).toBeGreaterThan(1e6)
   })
 
   it("does not end the other person's session", async () => {

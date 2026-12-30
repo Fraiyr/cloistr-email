@@ -49,10 +49,10 @@ export const apiV2 = axios.create({
 // tokenForRequest refuses then, and the header lets the server refuse too.
 const addAuthToken = (config: any) => {
   const token = tokenForRequest()
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-    if (pageAccount()) config.headers[ACCOUNT_HEADER] = pageAccount()
-  }
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  // Also without a token: the server then reads the sign-in cookie all Cloistr
+  // apps share, which may be somebody else's.
+  if (pageAccount()) config.headers[ACCOUNT_HEADER] = pageAccount()
   return config
 }
 
