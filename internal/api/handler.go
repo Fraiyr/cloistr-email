@@ -132,6 +132,13 @@ func (h *Handler) AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// A page names the account it shows. The token can be another's: tabs of
+		// one browser share it, and somebody else may have signed in since.
+		if page := r.Header.Get("X-Mail-Account"); page != "" && page != session.UserID {
+			errors.New("ACCOUNT_CHANGED", "another account is signed in", http.StatusConflict).WriteResponse(w)
+			return
+		}
+
 		// Add session and user ID to context
 		ctx := context.WithValue(r.Context(), contextKeySession, session)
 		ctx = context.WithValue(ctx, contextKeyUserID, session.UserID)

@@ -1,5 +1,6 @@
 import axios, { AxiosError } from 'axios'
 import type { EncryptionMode } from './nostr'
+import { ACCOUNT_HEADER, AccountChangedError, accountRefused, pageAccount, tokenForRequest } from './page-account'
 
 // Origin prefix for the API. In production this is empty (same-origin: nginx
 // proxies /api → backend), so baseURL becomes /api/v1. Use ?? not || so an
@@ -43,11 +44,15 @@ export const apiV2 = axios.create({
 //
 // Reading `access_token` directly means the interceptor always tracks whatever
 // BackendAuthProvider has confirmed as the live session token.
+//
+// The stored token may belong to somebody who signed in from another tab since:
+// tokenForRequest refuses then, and the header lets the server refuse too.
 const addAuthToken = (config: any) => {
-  const token = localStorage.getItem('access_token')
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
+  const token = tokenForRequest()
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  // Also without a token: the server then reads the sign-in cookie all Cloistr
+  // apps share, which may be somebody else's.
+  if (pageAccount()) config.headers[ACCOUNT_HEADER] = pageAccount()
   return config
 }
 
@@ -95,6 +100,10 @@ apiV2.interceptors.request.use(addAuthToken)
 // The loop-breaker in App.tsx catches any oscillation if validateToken keeps
 // failing (>3 redirects in 1.5s) and clears everything as a last resort.
 const handleAuthError = (error: AxiosError) => {
+  if (error.response?.status === 409 && (error.response.data as { code?: string })?.code === 'ACCOUNT_CHANGED') {
+    accountRefused()
+    return Promise.reject(new AccountChangedError())
+  }
   if (error.response?.status === 401) {
     window.location.replace('/login')
   }

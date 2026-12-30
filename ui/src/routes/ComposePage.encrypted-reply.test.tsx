@@ -256,7 +256,7 @@ describe('wider rules', () => {
   it('original not loaded: a restored plain reply cannot be sent or saved without the confirm', async () => {
     failGet = true
     localStorage.setItem(
-      'email_draft_reply_orig-enc',
+      'email_draft_reply_orig-enc@me',
       JSON.stringify({ v: 1, draft: { to: 'bob@cloistr.xyz', cc: '', subject: 'Re: Salary review', body: 'old', encryptionMode: 'none', showCc: false, savedAt: 1 } }),
     )
     await open('/compose?reply=orig-enc')
@@ -298,7 +298,7 @@ describe('wider rules', () => {
     await open('/compose?reply=orig-enc')
     await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
     fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'private answer' } })
-    await waitFor(() => expect(sessionStorage.getItem('email_draft_reply_orig-enc')).not.toBeNull(), { timeout: 4000 })
+    await waitFor(() => expect(sessionStorage.getItem('email_draft_reply_orig-enc@me')).not.toBeNull(), { timeout: 4000 })
     expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('Salary review')
     expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('private answer')
   })
@@ -371,7 +371,7 @@ describe('forward carries the original', () => {
     fireEvent.click(sendButton())
     await new Promise((r) => setTimeout(r, 1800)) // autosave runs after 1.5 s
     expect(sent).toHaveLength(0)
-    expect(sessionStorage.getItem('email_draft_forward_fw-2')).toBeNull()
+    expect(sessionStorage.getItem('email_draft_forward_fw-2@me')).toBeNull()
 
     failOpen = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
