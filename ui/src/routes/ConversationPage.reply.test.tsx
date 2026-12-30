@@ -270,14 +270,16 @@ describe('the conversation itself', () => {
     state.arrives = msg({ from: 'eve@evil.example', body: 'just arrived' })
     await show(shown)
     press('Delete')
-    expect((await screen.findByRole('status')).textContent).toMatch(/new message arrived.*not deleted/)
+    expect(await screen.findByText(/new message arrived.*not deleted/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
     expect(state.deleted).toEqual([[shown[0].id]])
     expect(await screen.findByText('just arrived')).toBeTruthy()
     expect(screen.queryByText('the inbox')).toBeNull()
 
     state.arrives = null
     press('Delete')
-    await screen.findByText('the inbox')
+    await waitFor(() => expect(state.deleted).toHaveLength(2))
+    await waitFor(() => expect(screen.queryByText(/new message arrived/)).toBeNull())
     ask.mockRestore()
   })
 
@@ -286,8 +288,9 @@ describe('the conversation itself', () => {
     const draft = msg({ from: ME, to: ['bob@example.org'], direction: 'draft' })
     await show([draft])
     press('Delete')
-    expect(ask).toHaveBeenCalledWith('Delete this unfinished draft?')
+    expect(ask).toHaveBeenCalledWith('Delete this unfinished draft? This cannot be undone.')
     await waitFor(() => expect(state.deleted).toEqual([[draft.id]]))
+    await screen.findByText('the inbox')
     ask.mockRestore()
   })
 

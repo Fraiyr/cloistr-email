@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -178,6 +179,10 @@ func (s *Service) WithAttachmentSealing(sealer *blobseal.Sealer, auth blossom.Au
 // ErrAttachmentNotSealable is returned when an unencrypted-mode attachment
 // would have to go to Blossom without a sealer. It is skipped instead.
 var ErrAttachmentNotSealable = errors.New("attachment sealing is not configured; not storing the file on Blossom")
+
+// ErrNotInTrash is returned when a permanent-delete or restore operation is
+// attempted on a message that is not currently in Trash.
+var ErrNotInTrash = errors.New("message is not in Trash")
 
 // blossomEnabled reports whether attachment offload is configured.
 func (s *Service) blossomEnabled() bool {
@@ -489,10 +494,18 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		return nil, fmt.Errorf("user validation failed: %w", err)
 	}
 
-	// Get email
+	// Get email — first try live rows, then also look in Trash so the message
+	// page can open a deleted message.
 	email, err := s.db.GetEmail(ctx, emailID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get email: %w", err)
+	}
+	if email == nil {
+		// Not found among live rows; check Trash (scoped to this mailbox).
+		email, err = s.db.GetEmailIncludingDeleted(ctx, userNpub, emailID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get email: %w", err)
+		}
 	}
 	if email == nil {
 		return nil, fmt.Errorf("email not found")
@@ -550,8 +563,10 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		IsEncrypted:     email.IsEncrypted,
 		SenderPubkey:    senderPubkey,
 		Folder:          email.Folder,
+		Status:          email.Status,
 		Labels:          email.Labels,
 		CreatedAt:       email.CreatedAt,
+		DeletedAt:       email.DeletedAt,
 		NostrVerified:   email.NostrVerified,
 		NostrVerifiedAt: email.NostrVerifiedAt,
 		Direction:       email.Direction,
@@ -824,9 +839,11 @@ type GetEmailResult struct {
 	SenderPubkey             string
 
 	Folder    string
+	Status    string
 	Labels    []string
 	CreatedAt time.Time
 	ReadAt    *time.Time
+	DeletedAt *time.Time
 
 	// Attachments (lightweight list for the detail view header)
 	Attachments []storage.Attachment
@@ -871,7 +888,8 @@ func (s *Service) UnreadInboxCount(ctx context.Context, userNpub string) (int, e
 	return total, nil
 }
 
-// DeleteEmail soft-deletes an email
+// DeleteEmail soft-deletes an email, except drafts which are hard-deleted (they
+// must never land in Trash so post-send cleanup does not litter it).
 func (s *Service) DeleteEmail(ctx context.Context, userNpub, emailID string) error {
 
 	// Get email to verify ownership
@@ -886,8 +904,165 @@ func (s *Service) DeleteEmail(ctx context.Context, userNpub, emailID string) err
 		return fmt.Errorf("access denied")
 	}
 
-	// Soft delete
+	// Drafts are hard-deleted: they are transient work items, not messages.
+	if email.Direction == "draft" {
+		ok, err := s.db.HardDeleteDraft(ctx, userNpub, emailID)
+		if err != nil {
+			return fmt.Errorf("failed to delete draft: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("email not found")
+		}
+		return nil
+	}
+
+	// Soft delete for all non-draft mail.
 	return s.db.DeleteEmail(ctx, emailID)
+}
+
+// RestoreEmail moves a Trash message back to its original folder.
+func (s *Service) RestoreEmail(ctx context.Context, userNpub, emailID string) error {
+	ok, err := s.db.RestoreEmail(ctx, userNpub, emailID)
+	if err != nil {
+		return fmt.Errorf("restore email: %w", err)
+	}
+	if !ok {
+		return ErrNotInTrash
+	}
+	return nil
+}
+
+// purgeBatch and purgeTime bound one DeleteForever call, so that its answer
+// arrives in time. The caller repeats while Remaining is not 0.
+const (
+	purgeBatch = 50
+	purgeTime  = 10 * time.Second
+	// purgeOneTime is for one message, which is finished once begun.
+	purgeOneTime = time.Minute
+)
+
+// PurgeRequest says what to delete for good.
+type PurgeRequest struct {
+	EmailID string // one message; empty for all of Trash
+	// Before and Skip continue emptying Trash: the PurgeResult.Before of the
+	// first call, and the messages kept so far.
+	Before time.Time
+	Skip   []string
+	// Auths are Blossom delete authorizations signed by the user, one per file.
+	Auths []*nostr.Event
+}
+
+// PurgeResult says what DeleteForever did.
+type PurgeResult struct {
+	Deleted   int      // messages gone for good
+	Kept      []string // messages kept because a stored file could not be deleted
+	Remaining int      // messages this call did not get to
+	// Before is when emptying began. Mail deleted later is not part of it.
+	Before time.Time
+	// NeedAuth names stored files only the user can delete. When it is not
+	// empty nothing was deleted: call again with an authorization for each.
+	NeedAuth []string
+}
+
+// DeleteForever removes messages in Trash for good, one after the other: its
+// stored files, then the message. A message whose file cannot be deleted is
+// kept, or nobody would know the file is still there. If the caller goes away,
+// the message in progress is finished and the rest stay as they are.
+func (s *Service) DeleteForever(ctx context.Context, userNpub string, req PurgeRequest) (*PurgeResult, error) {
+	res := &PurgeResult{Before: req.Before}
+	if req.EmailID == "" && res.Before.IsZero() {
+		now, err := s.db.Now(ctx)
+		if err != nil {
+			return nil, err
+		}
+		res.Before = now
+	}
+	messages, total, err := s.db.ListTrashFiles(ctx, userNpub, storage.TrashQuery{
+		ID: req.EmailID, Before: res.Before, Skip: req.Skip, Limit: purgeBatch,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if req.EmailID != "" && len(messages) == 0 {
+		return nil, ErrNotInTrash
+	}
+
+	signers := map[string]blossom.AuthSigner{}
+	for _, m := range messages {
+		for _, f := range m.Files {
+			if f.Sealed {
+				if s.serviceAuth != nil {
+					signers[f.SHA256] = s.serviceAuth
+				}
+				continue
+			}
+			for _, ev := range req.Auths {
+				if blossom.ValidateDeleteAuth(ev, userNpub, f.SHA256, time.Now()) == nil {
+					signers[f.SHA256] = blossom.NewPresignedDeleteAuth(ev, f.SHA256)
+				}
+			}
+			if signers[f.SHA256] == nil && !slices.Contains(res.NeedAuth, f.SHA256) {
+				res.NeedAuth = append(res.NeedAuth, f.SHA256)
+			}
+		}
+	}
+	if len(res.NeedAuth) > 0 {
+		return res, nil
+	}
+
+	began := time.Now()
+	for i, m := range messages {
+		if i > 0 && (ctx.Err() != nil || time.Since(began) > purgeTime) {
+			res.Remaining = len(messages) - i
+			break
+		}
+		gone, err := s.purgeOne(ctx, userNpub, m.ID, signers)
+		switch {
+		case err != nil:
+			s.logger.Warn("Message kept in Trash: it could not be deleted with its files", zap.Error(err))
+			res.Kept = append(res.Kept, m.ID)
+		case gone:
+			res.Deleted++
+		case req.EmailID != "":
+			return nil, ErrNotInTrash
+		}
+	}
+	res.Remaining += total - len(messages)
+	return res, nil
+}
+
+func (s *Service) purgeOne(ctx context.Context, userNpub, id string, signers map[string]blossom.AuthSigner) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeOneTime)
+	defer cancel()
+	return s.db.PurgeMessage(ctx, userNpub, id, func(files []storage.TrashedFile) error {
+		return s.deleteFiles(ctx, files, signers)
+	})
+}
+
+// deleteFiles deletes stored files. One that is already gone counts as deleted.
+func (s *Service) deleteFiles(ctx context.Context, files []storage.TrashedFile, signers map[string]blossom.AuthSigner) error {
+	for _, f := range files {
+		signer := signers[f.SHA256]
+		if signer == nil {
+			return errors.New("no key to delete the file with")
+		}
+		if err := blossom.NewClient(signer, s.logger).Delete(ctx, f.SHA256, s.blossomServers); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteDraft permanently removes a single draft owned by userNpub.
+func (s *Service) DeleteDraft(ctx context.Context, userNpub, draftID string) error {
+	ok, err := s.db.HardDeleteDraft(ctx, userNpub, draftID)
+	if err != nil {
+		return fmt.Errorf("delete draft: %w", err)
+	}
+	if !ok {
+		return ErrDraftNotFound
+	}
+	return nil
 }
 
 // ArchiveEmail moves an email to the archive folder.
@@ -1081,6 +1256,12 @@ func (s *Service) GetAttachment(ctx context.Context, userNpub, emailID, attachme
 	email, err := s.db.GetEmail(ctx, emailID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get email: %w", err)
+	}
+	if email == nil {
+		// Files of a message in Trash open too.
+		if email, err = s.db.GetEmailIncludingDeleted(ctx, userNpub, emailID); err != nil {
+			return nil, fmt.Errorf("failed to get email: %w", err)
+		}
 	}
 	if email == nil {
 		return nil, fmt.Errorf("email not found")

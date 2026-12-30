@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
 
@@ -278,6 +280,7 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		InReplyTo:                result.InReplyTo,
 		References:               result.References,
 		Folder:                   result.Folder,
+		Status:                   result.Status,
 		Labels:                   result.Labels,
 		Attachments:              attachments,
 		CreatedAt:                result.CreatedAt.Format("2006-01-02T15:04:05Z"),
@@ -293,6 +296,9 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.NostrVerifiedAt != nil {
 		resp.NostrVerifiedAt = result.NostrVerifiedAt.Format("2006-01-02T15:04:05Z")
+	}
+	if result.DeletedAt != nil {
+		resp.DeletedAt = result.DeletedAt.Format("2006-01-02T15:04:05Z")
 	}
 
 	h.respondJSON(w, http.StatusOK, resp)
@@ -406,8 +412,9 @@ func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Delegate to thread listing when group=thread is requested.
-	if r.URL.Query().Get("group") == "thread" {
+	// Delegate to thread listing when group=thread is requested, unless the
+	// caller wants Trash (status=deleted) — Trash lists messages singly.
+	if r.URL.Query().Get("group") == "thread" && r.URL.Query().Get("status") != "deleted" {
 		h.ListThreadsV2(w, r)
 		return
 	}
@@ -485,6 +492,7 @@ func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 			NostrVerified:  e.NostrVerified,
 			CreatedAt:      e.CreatedAt.Format("2006-01-02T15:04:05Z"),
 			Folder:         e.Folder,
+			Status:         e.Status,
 			Labels:         labels,
 			IsStarred:      isStarred,
 			HasAttachments: e.HasAttachments,
@@ -494,6 +502,9 @@ func (h *EmailHandler) ListEmailsV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if e.NostrVerifiedAt != nil {
 			resp.NostrVerifiedAt = e.NostrVerifiedAt.Format("2006-01-02T15:04:05Z")
+		}
+		if e.DeletedAt != nil {
+			resp.DeletedAt = e.DeletedAt.Format("2006-01-02T15:04:05Z")
 		}
 		emailResponses = append(emailResponses, resp)
 	}
@@ -801,6 +812,90 @@ func (h *EmailHandler) BulkActionV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respondJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// RestoreEmailV2 handles POST /api/v2/email/{id}/restore.
+// Moves a Trash message back to its original folder.
+func (h *EmailHandler) RestoreEmailV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+	emailID := mux.Vars(r)["id"]
+	if emailID == "" {
+		errors.BadRequest("VALIDATION_FAILED", "email id required").WriteResponse(w)
+		return
+	}
+	if err := h.emailSvc.RestoreEmail(r.Context(), userNpub, emailID); err != nil {
+		if stderrors.Is(err, email.ErrNotInTrash) {
+			errors.NotFound("RESOURCE_NOT_FOUND", "email not found in Trash").WriteResponse(w)
+			return
+		}
+		h.logger.Warn("restore email failed", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to restore email").WriteResponse(w)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": "restored"})
+}
+
+// DeleteEmailForeverV2 handles DELETE /api/v2/email/{id}/forever.
+// Permanently removes a message that is currently in Trash (409 otherwise).
+func (h *EmailHandler) DeleteEmailForeverV2(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	if !isValidUUID(id) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "message not found").WriteResponse(w)
+		return
+	}
+	h.deleteForever(w, r, id)
+}
+
+// EmptyTrashV2 handles DELETE /api/v2/email/trash. One call removes a limited
+// number of messages; "remaining" says how many are left to ask for.
+func (h *EmailHandler) EmptyTrashV2(w http.ResponseWriter, r *http.Request) {
+	h.deleteForever(w, r, "")
+}
+
+// deleteForever serves both. The optional body {"delete_auths": [...]} carries
+// the user's signed permission for each stored file only they can delete; a
+// request that lacks one is answered 409 with those files' hashes. To go on
+// emptying Trash, "before" and the "kept" ids (as "skip") are sent back.
+func (h *EmailHandler) deleteForever(w http.ResponseWriter, r *http.Request, id string) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+	var body struct {
+		DeleteAuths []*nostr.Event `json:"delete_auths"`
+		Before      time.Time      `json:"before"`
+		Skip        []string       `json:"skip"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !stderrors.Is(err, io.EOF) {
+		errors.BadRequest("VALIDATION_FAILED", "invalid request body").WriteResponse(w)
+		return
+	}
+	res, err := h.emailSvc.DeleteForever(r.Context(), userNpub, email.PurgeRequest{
+		EmailID: id, Before: body.Before, Skip: body.Skip, Auths: body.DeleteAuths,
+	})
+	switch {
+	case stderrors.Is(err, email.ErrNotInTrash):
+		errors.New("NOT_IN_TRASH", "This message is not in Trash.", http.StatusConflict).WriteResponse(w)
+	case err != nil:
+		h.logger.Error("Failed to delete from Trash", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to delete from Trash").WriteResponse(w)
+	case len(res.NeedAuth) > 0:
+		h.respondJSON(w, http.StatusConflict, map[string]any{
+			"code":    "FILES_NEED_SIGNATURE",
+			"message": "Your signer has to confirm deleting the stored files.",
+			"hashes":  res.NeedAuth,
+			"before":  res.Before,
+		})
+	default:
+		h.respondJSON(w, http.StatusOK, map[string]any{
+			"deleted": res.Deleted, "kept": append([]string{}, res.Kept...), "remaining": res.Remaining, "before": res.Before,
+		})
+	}
 }
 
 // parseDate parses RFC3339 or YYYY-MM-DD date strings.

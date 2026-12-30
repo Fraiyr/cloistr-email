@@ -182,6 +182,8 @@ type GetEmailResponseV2 struct {
 	CreatedAt string   `json:"created_at"`
 	ReadAt    string   `json:"read_at,omitempty"`
 	Folder    string   `json:"folder"`
+	Status    string   `json:"status,omitempty"`
+	DeletedAt string   `json:"deleted_at,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
 
 	// Attachment metadata list (content fetched separately per attachment)
