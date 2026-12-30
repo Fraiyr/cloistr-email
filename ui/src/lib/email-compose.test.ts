@@ -19,6 +19,15 @@ describe('normalizeMessageId', () => {
   })
 })
 
+describe('buildReferencesChain limit', () => {
+  it('keeps the first and last 100 ids, the answered message last', () => {
+    const ids = Array.from({ length: 5000 }, (_, i) => `<${i}@x>`)
+    const chain = buildReferencesChain(ids.join(' '), '<parent@x>')
+    expect(chain).toHaveLength(200)
+    expect([chain[0], chain[99], chain[100], chain[199]]).toEqual(['0@x', '99@x', '4901@x', 'parent@x'])
+  })
+})
+
 describe('buildReferencesChain', () => {
   it('appends the normalised parent id to the normalised existing references', () => {
     expect(buildReferencesChain('<a@h> <b@h>', '<c@h>')).toEqual(['a@h', 'b@h', 'c@h'])
