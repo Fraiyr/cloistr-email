@@ -216,6 +216,7 @@ export interface ThreadMessage {
 export interface ThreadResponse {
   thread_id: string
   messages: ThreadMessage[]
+  own_addresses?: string[]
 }
 
 export interface EmailListResponse {

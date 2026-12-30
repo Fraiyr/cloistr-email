@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"net/url"
 	"os"
 	"testing"
@@ -242,6 +243,89 @@ func TestStrangerInConversationNewParticipantFlag(t *testing.T) {
 	// The forged message shows full From address so the reader can spot it.
 	if m := byID[m3.ID]; m.from != bob {
 		t.Errorf("msg3 From=%q want %q", m.from, bob)
+	}
+}
+
+// TestNewcomerMark: whoever opened the conversation, and whoever they addressed,
+// belong to it. Anybody else is new until the user has written to them, however
+// often they write themselves or whom they copy in.
+func TestNewcomerMark(t *testing.T) {
+	db := strangerTestDB(t)
+	handler := NewEmailHandler(email.NewService(nil, nil, nil, db, zap.NewNop()), zap.NewNop())
+	const me, alice, carol, eve, mal = "me@n.test", "alice@n.test", "carol@n.test", "eve@n.test", "mal@n.test"
+	parent := ""
+	n := 0
+	add := func(from, to, direction string) string {
+		n++
+		id := fmt.Sprintf("<n%d@n.test>", n)
+		e := insertTestEmail(t, db, strangerTestUser, id, parent, from, to, direction, "")
+		parent = id
+		return e.ID
+	}
+	opener := add(alice, me+", "+carol, "received")
+	carolAnswers := add(carol, me, "received")
+	eveFirst := add(eve, me+", "+mal, "received")
+	eveAgain := add(eve, me, "received")
+	malJoins := add(mal, me, "received")
+
+	marks := func() map[string]bool {
+		t.Helper()
+		got, err := db.GetEmail(context.Background(), opener)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := callGetThread(handler, strangerTestUser, *got.ThreadID, true)
+		var resp GetThreadResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Messages) != n {
+			t.Fatalf("%d messages, want %d", len(resp.Messages), n)
+		}
+		out := map[string]bool{}
+		for _, m := range resp.Messages {
+			out[m.ID] = m.NewParticipant
+		}
+		return out
+	}
+	check := func(got map[string]bool, name, id string, want bool) {
+		t.Helper()
+		if got[id] != want {
+			t.Errorf("%s: marked new = %v, want %v", name, got[id], want)
+		}
+	}
+	got := marks()
+	check(got, "the opener", opener, false)
+	check(got, "somebody the opener addressed", carolAnswers, false)
+	check(got, "a stranger", eveFirst, true)
+	check(got, "the stranger's second message", eveAgain, true)
+	check(got, "somebody the stranger brought", malJoins, true)
+
+	add(me, eve, "draft")
+	check(marks(), "a draft is not an answer", eveAgain, true)
+	add(me, eve, "sent")
+	got = marks()
+	check(got, "the stranger, once answered", eveAgain, false)
+	check(got, "their friend, not answered", malJoins, true)
+}
+
+// TestThreadNamesTheUsersOwnAddresses: Reply all and the Reply button leave
+// them out.
+func TestThreadNamesTheUsersOwnAddresses(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.DB().Exec(`CREATE TABLE public.addresses (
+		id BIGSERIAL PRIMARY KEY, pubkey TEXT, username TEXT, domain TEXT, active BOOLEAN DEFAULT TRUE,
+		verified BOOLEAN DEFAULT TRUE, is_primary BOOLEAN, nip05_active BOOLEAN, display_name TEXT,
+		created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now(),
+		expires_at TIMESTAMPTZ, grace_period_ends TIMESTAMPTZ, ban_reason TEXT);
+		INSERT INTO public.addresses (pubkey, username, domain) VALUES ('` + alicePK + `', 'alias', 'cloistr.xyz')`); err != nil {
+		t.Fatal(err)
+	}
+	e := insertTestEmail(t, db, alicePK, "<own@n.test>", "", "bob@n.test", "alias@cloistr.xyz", "received", "")
+	handler := NewEmailHandler(email.NewService(nil, nil, nil, db, zap.NewNop()), zap.NewNop())
+	w := callGetThread(handler, alicePK, *e.ThreadID, true)
+	if !strings.Contains(w.Body.String(), `"own_addresses":["alias@cloistr.xyz"]`) {
+		t.Errorf("own addresses missing: %s", w.Body.String())
 	}
 }
 

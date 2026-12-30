@@ -343,4 +343,6 @@ type ThreadMessageResponse struct {
 type GetThreadResponse struct {
 	ThreadID string                  `json:"thread_id"`
 	Messages []ThreadMessageResponse `json:"messages"`
+	// OwnAddresses are the user's, so that a reply can leave them out.
+	OwnAddresses []string `json:"own_addresses,omitempty"`
 }
