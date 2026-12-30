@@ -35,6 +35,11 @@ func normMessageID(id string) string {
 	return id
 }
 
+// maxRefsPerEnd is how many ids of a References header are used from each end.
+// All of them are looked up while the mailbox is locked, and a header can hold
+// many thousands. The first names the conversation, the last the message answered.
+const maxRefsPerEnd = 100
+
 // collectRefIDsNorm merges the In-Reply-To and References fields of an email
 // into a single deduplicated slice of normalised ids.
 func collectRefIDsNorm(inReplyTo, references *string) []string {
@@ -43,7 +48,11 @@ func collectRefIDsNorm(inReplyTo, references *string) []string {
 		raw = append(raw, *inReplyTo)
 	}
 	if references != nil && *references != "" {
-		raw = append(raw, strings.Fields(*references)...)
+		refs := strings.Fields(*references)
+		if n := len(refs); n > 2*maxRefsPerEnd {
+			refs = append(refs[:maxRefsPerEnd:maxRefsPerEnd], refs[n-maxRefsPerEnd:]...)
+		}
+		raw = append(raw, refs...)
 	}
 	seen := map[string]struct{}{}
 	var out []string

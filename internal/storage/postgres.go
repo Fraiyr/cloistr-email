@@ -2436,19 +2436,27 @@ func (db *PostgreSQL) ArchiveThread(ctx context.Context, mailboxPubkey, threadID
 	return nil
 }
 
-// DeleteThread soft-deletes a thread's messages. As in ArchiveThread, a draft
-// reply is kept.
-func (db *PostgreSQL) DeleteThread(ctx context.Context, mailboxPubkey, threadID string) error {
-	_, err := db.db.ExecContext(ctx, `
-		UPDATE emails
-		SET deleted_at = CURRENT_TIMESTAMP, status = 'deleted'
-		WHERE mailbox_pubkey = $1
-		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
-		  AND direction <> 'draft'
-		  AND deleted_at IS NULL
-	`, mailboxPubkey, threadID)
+// DeleteThread soft-deletes the named messages of a thread and returns how many
+// others it still holds. The caller names what the user saw: a message can
+// arrive while they decide. As in ArchiveThread, a draft reply is kept; it does
+// not count as left.
+func (db *PostgreSQL) DeleteThread(ctx context.Context, mailboxPubkey, threadID string, ids []string) (left int, err error) {
+	err = db.db.QueryRowContext(ctx, `
+		WITH thread AS (
+			SELECT id FROM emails
+			WHERE mailbox_pubkey = $1
+			  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+			  AND direction <> 'draft'
+			  AND deleted_at IS NULL
+		), gone AS (
+			UPDATE emails
+			SET deleted_at = CURRENT_TIMESTAMP, status = 'deleted'
+			WHERE id IN (SELECT id FROM thread) AND id = ANY($3::uuid[])
+		)
+		SELECT count(*) FROM thread WHERE id <> ALL($3::uuid[])
+	`, mailboxPubkey, threadID, pq.Array(ids)).Scan(&left)
 	if err != nil {
-		return fmt.Errorf("delete thread: %w", err)
+		return 0, fmt.Errorf("delete thread: %w", err)
 	}
-	return nil
+	return left, nil
 }

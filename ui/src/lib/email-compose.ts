@@ -52,6 +52,76 @@ export function replySubject(original: string): string {
 }
 
 /**
+ * Strips whitespace and every leading/trailing angle bracket from a
+ * Message-ID, the same rule the backend's normMessageID applies (design:
+ * "Conversations" > "Data"). The server's outbound SMTP path
+ * (internal/transport/smtp.go) always wraps In-Reply-To/References values in
+ * exactly one pair of brackets; sending an already-bracketed id doubles them
+ * on the wire (R22). Stored ids come back bracketed (Go's mail header
+ * reader keeps them), so every id taken from a message response must be
+ * normalised before it is sent back as in_reply_to/references.
+ */
+export function normalizeMessageId(id: string): string {
+  return id.trim().replace(/^<+/, '').replace(/>+$/, '')
+}
+
+/**
+ * Builds the References chain for a reply (R22): the parent's own References
+ * (whitespace-separated), followed by the parent's Message-ID, each
+ * normalised to a bare id (the server adds the brackets once on send).
+ */
+export function buildReferencesChain(parentReferences: string | undefined, parentMessageId: string | undefined): string[] {
+  const existing = (parentReferences || '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(normalizeMessageId)
+  const parent = parentMessageId ? [normalizeMessageId(parentMessageId)] : []
+  return [...existing, ...parent]
+}
+
+/** The address alone, lower-case, from `"Name" <a@b>` or `a@b`. */
+export function bareAddress(entry: string): string {
+  return (/<([^<>]+)>\s*$/.exec(entry)?.[1] ?? entry).trim().toLowerCase()
+}
+
+/** Splits a list of addresses; a comma inside a quoted name does not split. */
+function addressList(value: string | string[] | undefined): string[] {
+  if (Array.isArray(value)) return value.filter(Boolean)
+  return (value ?? '').match(/(?:"(?:[^"\\]|\\.)*"|[^,])+/g)?.map((a) => a.trim()).filter(Boolean) ?? []
+}
+
+/**
+ * Who a reply goes to. Reply: the sender. Reply all: also everyone else who got
+ * it, as Cc. Answering your own message goes to the people you wrote to. The
+ * user's own addresses and repeats are left out. Compose takes one To address,
+ * so further ones become Cc.
+ */
+export function replyRecipients(
+  msg: { from: string; to: string | string[]; cc?: string | string[]; direction?: string; own_addresses?: string[] },
+  all: boolean,
+): { to: string; cc: string[] } {
+  const own = new Set((msg.own_addresses ?? []).map(bareAddress))
+  const mine = msg.direction === 'sent'
+  if (mine) own.add(bareAddress(msg.from))
+  const seen = new Set(own)
+  const people: string[] = []
+  const add = (entries: string[]) => {
+    for (const entry of entries) {
+      const addr = bareAddress(entry)
+      if (!addr || seen.has(addr)) continue
+      seen.add(addr)
+      people.push(addr)
+    }
+  }
+  if (!mine) add([msg.from])
+  if (mine || all) add(addressList(msg.to))
+  if (all) add(addressList(msg.cc))
+  // Mail to oneself: there is nobody else to answer.
+  if (people.length === 0) return { to: bareAddress(msg.from), cc: [] }
+  return { to: people[0], cc: people.slice(1) }
+}
+
+/**
  * Computes the Fwd: subject for a forward, avoiding double "Fwd: Fwd:".
  */
 export function forwardSubject(original: string): string {

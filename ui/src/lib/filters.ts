@@ -51,7 +51,10 @@ export function saveFilterRules(rules: FilterRule[]): void {
 
 const STAR_LABEL = '\\Starred'
 
-function ruleMatches(rule: FilterRule, email: Email): boolean {
+/** What rules look at and change: a message, or a conversation's row. */
+type Filterable = Pick<Email, 'from' | 'to' | 'subject' | 'has_attachments' | 'labels' | 'read_at'>
+
+function ruleMatches(rule: FilterRule, email: Filterable): boolean {
   if (rule.from && !email.from.toLowerCase().includes(rule.from.toLowerCase())) return false
   if (rule.to) {
     const toStr = Array.isArray(email.to) ? email.to.join(',') : email.to
@@ -66,7 +69,7 @@ function ruleMatches(rule: FilterRule, email: Email): boolean {
  * Apply enabled filter rules to a list of emails, returning a new list with
  * display-only mutations applied. The original objects are never mutated.
  */
-export function applyFilterRules(emails: Email[], rules: FilterRule[]): Email[] {
+export function applyFilterRules<T extends Filterable>(emails: T[], rules: FilterRule[]): T[] {
   const enabled = rules.filter(r => r.enabled)
   if (enabled.length === 0) return emails
 

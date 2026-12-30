@@ -1,5 +1,42 @@
 import { describe, it, expect } from 'vitest'
-import { quoteBody, forwardBlock, replySubject, forwardSubject } from './email-compose'
+import { quoteBody, forwardBlock, replySubject, forwardSubject, normalizeMessageId, buildReferencesChain } from './email-compose'
+
+describe('normalizeMessageId', () => {
+  it('strips one pair of angle brackets', () => {
+    expect(normalizeMessageId('<id@host>')).toBe('id@host')
+  })
+
+  it('strips doubled brackets (stored-before-fix rows)', () => {
+    expect(normalizeMessageId('<<id@host>>')).toBe('id@host')
+  })
+
+  it('leaves a bare id unchanged', () => {
+    expect(normalizeMessageId('id@host')).toBe('id@host')
+  })
+
+  it('trims surrounding whitespace', () => {
+    expect(normalizeMessageId('  <id@host>  ')).toBe('id@host')
+  })
+})
+
+describe('buildReferencesChain', () => {
+  it('appends the normalised parent id to the normalised existing references', () => {
+    expect(buildReferencesChain('<a@h> <b@h>', '<c@h>')).toEqual(['a@h', 'b@h', 'c@h'])
+  })
+
+  it('handles a parent with no prior references', () => {
+    expect(buildReferencesChain(undefined, '<c@h>')).toEqual(['c@h'])
+  })
+
+  it('handles a parent with no message id', () => {
+    expect(buildReferencesChain('<a@h>', undefined)).toEqual(['a@h'])
+  })
+
+  it('never emits a bracketed id (R22: the server adds exactly one pair on send)', () => {
+    const chain = buildReferencesChain('<<a@h>>', '<<b@h>>')
+    expect(chain.every((id) => !id.includes('<') && !id.includes('>'))).toBe(true)
+  })
+})
 
 describe('replySubject', () => {
   it('prepends Re: when not already present', () => {

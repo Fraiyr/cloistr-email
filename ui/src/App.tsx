@@ -4,6 +4,7 @@ import LoginPage from './routes/LoginPage'
 import InboxPage from './routes/InboxPage'
 import ComposePage from './routes/ComposePage'
 import EmailPage from './routes/EmailPage'
+import ConversationPage from './routes/ConversationPage'
 import ContactsPage from './routes/ContactsPage'
 import SettingsPage from './routes/SettingsPage'
 import FiltersPage from './routes/FiltersPage'
@@ -103,6 +104,7 @@ function App() {
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/compose" element={<ComposePage />} />
           <Route path="/emails/:id" element={<EmailPage />} />
+          <Route path="/conversations/:threadId" element={<ConversationPage />} />
           <Route path="/contacts" element={<ContactsPage />} />
           <Route path="/filters" element={<FiltersPage />} />
           <Route path="/settings" element={<SettingsPage />} />

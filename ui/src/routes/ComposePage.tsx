@@ -14,7 +14,10 @@ import {
   replySubject,
   forwardSubject,
   buildClientModeSend,
+  buildReferencesChain,
   messageText,
+  normalizeMessageId,
+  replyRecipients,
   resolveClientRecipients,
   RecipientKeyError,
   isEncryptionRefusal,
@@ -57,6 +60,7 @@ function fileToBase64(file: File): Promise<string> {
 export default function ComposePage() {
   const [searchParams] = useSearchParams()
   const replyId = searchParams.get('reply')
+  const replyAll = searchParams.get('all') === '1'
   const forwardId = searchParams.get('forward')
   // A server draft being resumed (Drafts folder links here).
   const draftParam = searchParams.get('draft')
@@ -79,7 +83,7 @@ export default function ComposePage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Draft autosave state
-  const draftKey = composeDraftKey({ replyId, forwardId })
+  const draftKey = composeDraftKey({ replyId: replyId && replyAll ? `${replyId}-all` : replyId, forwardId })
   // savedAt timestamp of the restored draft; null means no restoration happened.
   const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null)
   // True once the initial draft-restore check has completed.
@@ -233,7 +237,10 @@ export default function ComposePage() {
     const sigBlock = signature ? `\n\n-- \n${signature}` : ''
 
     if (replyId) {
-      setTo(originalEmail.from)
+      const people = replyRecipients(originalEmail, replyAll)
+      setTo(people.to)
+      setCc(people.cc.join(', '))
+      setShowCc(people.cc.length > 0)
       setSubject(replySubject(cachedProtectedSubject(originalEmail.id) ?? originalEmail.subject))
       const date = new Date(originalEmail.created_at).toLocaleString()
       // Encrypted text is quoted only if the user has opened it.
@@ -429,8 +436,8 @@ export default function ComposePage() {
         encryption_mode: mode,
         ...(replyId && originalEmail?.message_id
           ? {
-              in_reply_to: originalEmail.message_id,
-              references: originalEmail.message_id ? [originalEmail.message_id] : [],
+              in_reply_to: normalizeMessageId(originalEmail.message_id),
+              references: buildReferencesChain(originalEmail.references, originalEmail.message_id),
             }
           : {}),
         ...(attachments.length > 0 ? { attachments } : {}),

@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -120,7 +122,7 @@ func TestReceivedMailNeverMergesTwoConversations(t *testing.T) {
 	if got := getThreadID(t, db, both.ID); got != tBank && got != tClub {
 		t.Error("the message joined neither conversation")
 	}
-	if err := db.DeleteThread(ctx, mb, tClub); err != nil {
+	if _, err := db.DeleteThread(ctx, mb, tClub, []string{club.ID, bank.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := db.ThreadExists(ctx, mb, tBank); err != nil || !ok {
@@ -134,8 +136,9 @@ func TestDeleteThreadKeepsDrafts(t *testing.T) {
 	ctx := context.Background()
 	root := mustCreate(t, db, newEmail(mb, "<root@del.test>", "", "", "received"))
 	draft := mustCreate(t, db, newEmail(mb, "<draft@del.test>", "<root@del.test>", "me@del.test", "draft"))
-	if err := db.DeleteThread(ctx, mb, *root.ThreadID); err != nil {
-		t.Fatal(err)
+	left, err := db.DeleteThread(ctx, mb, *root.ThreadID, []string{root.ID, draft.ID})
+	if err != nil || left != 0 {
+		t.Fatalf("left %d, err %v; a kept draft is not a message left behind", left, err)
 	}
 	deleted := func(id string) (gone bool) {
 		if err := db.db.QueryRowContext(ctx, `SELECT deleted_at IS NOT NULL FROM emails WHERE id = $1`, id).Scan(&gone); err != nil {
@@ -145,6 +148,29 @@ func TestDeleteThreadKeepsDrafts(t *testing.T) {
 	}
 	if !deleted(root.ID) || deleted(draft.ID) {
 		t.Errorf("deleted: message %v (want true), draft %v (want false)", deleted(root.ID), deleted(draft.ID))
+	}
+}
+
+// A message that arrives between the question and the answer was not part of
+// what the user agreed to delete.
+func TestDeleteThreadTakesOnlyTheMessagesNamed(t *testing.T) {
+	db, mb := limitsDB(t, 0x36)
+	ctx := context.Background()
+	shown := mustCreate(t, db, newEmail(mb, "<shown@del.test>", "", "", "received"))
+	late := mustCreate(t, db, newEmail(mb, "<late@del.test>", "<shown@del.test>", "", "received"))
+	left, err := db.DeleteThread(ctx, mb, *shown.ThreadID, []string{shown.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != 1 {
+		t.Errorf("%d messages reported left, want 1", left)
+	}
+	msgs, err := db.GetThreadMessages(ctx, mb, *shown.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].ID != late.ID {
+		t.Errorf("%d messages remain, want only the late one", len(msgs))
 	}
 }
 
@@ -174,5 +200,23 @@ func TestSearchSkipsCiphertext(t *testing.T) {
 	}
 	if total != 1 || len(mails) != 1 || mails[0].ID != plain.ID {
 		t.Errorf("messages found: %d, want only the plain one", total)
+	}
+}
+
+// A header can carry thousands of ids; only both ends are looked up.
+func TestOnlyBothEndsOfALongReferenceListAreUsed(t *testing.T) {
+	ids := make([]string, 5000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("<%d@refs.test>", i)
+	}
+	refs, parent := strings.Join(ids, " "), "<parent@refs.test>"
+	got := collectRefIDsNorm(&parent, &refs)
+	if len(got) != 201 {
+		t.Fatalf("%d ids used, want 201", len(got))
+	}
+	for i, want := range map[int]string{0: "parent@refs.test", 1: "0@refs.test", 100: "99@refs.test", 101: "4900@refs.test", 200: "4999@refs.test"} {
+		if got[i] != want {
+			t.Errorf("id %d is %s, want %s", i, got[i], want)
+		}
 	}
 }

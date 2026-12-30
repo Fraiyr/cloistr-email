@@ -15,6 +15,9 @@ export interface OpenedMessage {
   subject?: string
 }
 
+/** What opening needs: a message from the message page or a conversation. */
+type Encrypted = Pick<Email, 'id' | 'encrypted_body' | 'sender_pubkey'>
+
 /** An error whose text is meant for the reader. */
 export class ReaderError extends Error {}
 
@@ -27,7 +30,7 @@ export function openedMessage(emailId: string): OpenedMessage | undefined {
 }
 
 /** Decrypts a message with the user's signer, or throws. */
-export async function openMessage(email: Email, signer: ClientModeSigner): Promise<OpenedMessage> {
+export async function openMessage(email: Encrypted, signer: ClientModeSigner): Promise<OpenedMessage> {
   const known = opened.get(email.id)
   if (known) return known
   if (!email.encrypted_body || !email.sender_pubkey) throw new Error('Missing encrypted body or sender pubkey')
