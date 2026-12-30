@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
+import { listDate } from '../lib/list-date'
 import { emailAPI, threadAPI, type Email, type EmailListResponse, type ThreadListResponse, type ThreadSummary } from '../lib/api'
 import { parseSearchQuery, hasOperators } from '../lib/search-operators'
 import { loadFilterRules, applyFilterRules } from '../lib/filters'
@@ -340,7 +341,7 @@ export default function InboxPage() {
           <button
             onClick={showSubjects}
             disabled={decryptingSubjects}
-            className="px-3 py-1 rounded border border-cloistr-border hover:bg-cloistr-bg-hover disabled:opacity-50"
+            className="min-h-[44px] px-3 py-1 rounded border border-cloistr-border hover:bg-cloistr-bg-hover disabled:opacity-50"
           >
             {decryptingSubjects ? 'Decrypting…' : 'Show subjects'}
           </button>
@@ -386,7 +387,7 @@ export default function InboxPage() {
                       {t.participants.length > 1 ? t.participants.join(', ') : t.from}
                     </span>
                     <span className="flex-shrink-0 text-xs text-cloistr-text-muted ml-2">
-                      {formatDate(t.created_at)}
+                      {listDate(t.created_at)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -513,7 +514,7 @@ export default function InboxPage() {
                       {folder === 'sent' ? `To: ${email.to}` : email.from}
                     </span>
                     <span className="flex-shrink-0 text-xs text-cloistr-text-muted ml-2">
-                      {formatDate(email.created_at)}
+                      {listDate(email.created_at)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -593,21 +594,4 @@ export default function InboxPage() {
       )}
     </div>
   )
-}
-
-function formatDate(dateStr: string): string {
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-
-  if (diffDays === 0) {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  } else if (diffDays === 1) {
-    return 'Yesterday'
-  } else if (diffDays < 7) {
-    return date.toLocaleDateString([], { weekday: 'short' })
-  } else {
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric' })
-  }
 }
