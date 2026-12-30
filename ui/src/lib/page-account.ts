@@ -24,6 +24,8 @@ export class AccountChangedError extends Error {
 let account: string | null = null
 let lastAccount: string | null = null
 let replaced = false
+/** The stored token (null: none) the server said is not this page's. */
+let refusedToken: string | null | undefined
 const watchers = new Set<() => void>()
 const leaveHandlers = new Set<() => void>()
 
@@ -40,6 +42,7 @@ export function adoptAccount(pubkey: string, pageToken?: string | null): boolean
   const other = lastAccount !== null && lastAccount !== pubkey
   account = lastAccount = pubkey
   replaced = false
+  refusedToken = undefined
   check()
   return other
 }
@@ -48,6 +51,7 @@ export function adoptAccount(pubkey: string, pageToken?: string | null): boolean
 export function releaseAccount(): void {
   account = null
   replaced = false
+  refusedToken = undefined
 }
 
 export const pageAccount = () => account
@@ -55,10 +59,8 @@ export const pageAccount = () => account
 /** The token to send, or null when signed out. Throws when it is not this page's. */
 export function tokenForRequest(): string | null {
   const token = localStorage.getItem(TOKEN_KEY)
-  if (token && account) {
-    check()
-    if (replaced) throw new AccountChangedError()
-  }
+  check()
+  if (replaced) throw new AccountChangedError()
   return token
 }
 
@@ -68,7 +70,8 @@ function check(): void {
   const stored = localStorage.getItem(ACCOUNT_KEY)
   // Signed out elsewhere is not somebody else: requests then answer 401. A
   // token without a name is left to the server, which knows whose it is.
-  setReplaced(!!localStorage.getItem(TOKEN_KEY) && !!stored && stored !== account)
+  const token = localStorage.getItem(TOKEN_KEY)
+  setReplaced(token === refusedToken || (!!token && !!stored && stored !== account))
 }
 
 /** Whether somebody else is signed in right now. */
@@ -86,7 +89,9 @@ function setReplaced(now: boolean): void {
 
 /** The server said the token belongs to another account. */
 export function accountRefused(): void {
-  if (account) setReplaced(true)
+  if (!account) return
+  refusedToken = localStorage.getItem(TOKEN_KEY)
+  setReplaced(true)
 }
 
 /** Runs `save` when the page stops being the signed-in account's. */
@@ -112,6 +117,9 @@ function subscribe(f: () => void): () => void {
     document.removeEventListener('visibilitychange', check)
   }
 }
+
+/** Who is signed in now, as far as storage says. */
+export const signedInAccount = () => localStorage.getItem(ACCOUNT_KEY)
 
 /** True while another account is signed in than the page's own. */
 export function useAccountReplaced(): boolean {
