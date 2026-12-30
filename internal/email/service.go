@@ -1268,6 +1268,25 @@ func checkClientBodyEncrypted(body string) error {
 // same message, and one with no key could not open it.
 var ErrClientRecipientNotEncrypted = errors.New("client-side encryption needs a key for every recipient")
 
+// foldAddr is the form in which addresses (and hex keys) are compared: "Bob@x"
+// and " bob@x" are the same mailbox.
+func foldAddr(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// claimedKeys returns the key the client gives for each address. Both recipient
+// checks read it, so they always judge the same key: an address given twice
+// with different keys is refused rather than settled by map order.
+func claimedKeys(req *SendRequest) (map[string]string, error) {
+	keys := make(map[string]string, len(req.RecipientPubkeys))
+	for a, pk := range req.RecipientPubkeys {
+		addr, pk := foldAddr(a), foldAddr(pk)
+		if have, ok := keys[addr]; ok && have != pk {
+			return nil, fmt.Errorf("%w: two different keys for %s", ErrClientRecipientKeyMismatch, addr)
+		}
+		keys[addr] = pk
+	}
+	return keys, nil
+}
+
 // checkClientRecipientsCovered refuses a client-side send unless every
 // recipient's pubkey (req.RecipientPubkeys) holds a wrapped key in the body
 // envelope and in every attachment envelope, naming the recipients who do
@@ -1286,13 +1305,11 @@ func checkClientRecipientsCovered(req *SendRequest) (map[string]bool, error) {
 			}
 		}
 	}
-	// Addresses compare case-insensitively: "Bob@x" in To and "bob@x" in
-	// RecipientPubkeys are the same mailbox for this check.
-	keyByAddr := make(map[string]string, len(req.RecipientPubkeys))
-	for a, pk := range req.RecipientPubkeys {
-		keyByAddr[strings.ToLower(strings.TrimSpace(a))] = strings.ToLower(pk)
+	keyByAddr, err := claimedKeys(req)
+	if err != nil {
+		return nil, err
 	}
-	pubkey := func(addr string) string { return keyByAddr[strings.ToLower(strings.TrimSpace(addr))] }
+	pubkey := func(addr string) string { return keyByAddr[foldAddr(addr)] }
 
 	bodyHolders, isEnvelope := encryption.BodyKeyHolders(req.PreEncryptedBody)
 	if !isEnvelope {
@@ -1352,16 +1369,15 @@ var ErrClientRecipientKeyMismatch = errors.New("client-side encryption used a ke
 // naming every recipient that does not. Without it a client could wrap to any
 // key and still have the recipient reported as encrypted.
 func checkClientKeysMatchResolved(req *SendRequest, resolved map[string]string) error {
-	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-	claimed := make(map[string]string, len(req.RecipientPubkeys))
-	for a, pk := range req.RecipientPubkeys {
-		claimed[norm(a)] = norm(pk)
+	claimed, err := claimedKeys(req)
+	if err != nil {
+		return err
 	}
 	var bad []string
 	for _, list := range [][]string{req.To, req.CC} {
 		for _, addr := range list {
-			want := norm(resolved[addr])
-			if want == "" || claimed[norm(addr)] != want {
+			want := foldAddr(resolved[addr])
+			if want == "" || claimed[foldAddr(addr)] != want {
 				bad = append(bad, addr)
 			}
 		}

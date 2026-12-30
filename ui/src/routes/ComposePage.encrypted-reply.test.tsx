@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { nip44, nip04, generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools'
 import type { SignerInterface } from '@cloistr/auth'
 import type { SendEmailRequest } from '../lib/api'
-import { cacheProtectedSubject } from '../lib/protected-headers'
+import { cacheProtectedSubject, wrapProtectedHeaders } from '../lib/protected-headers'
 import { claimDrafts } from '../lib/draft-autosave'
 import { AxiosError, AxiosHeaders } from 'axios'
 // The server's real answer for a received encrypted message, recorded and
@@ -41,6 +41,8 @@ const sent: SendEmailRequest[] = []
 const draftModes: string[] = []
 let originals: Record<string, unknown> = {}
 let failGet = false
+let failOpen = false
+let openCalls = 0
 let refuseEncrypted = false
 
 vi.mock('@cloistr/auth', async (orig) => ({
@@ -56,6 +58,14 @@ vi.mock('../lib/email-compose', async (orig) => ({
     pre_encrypted_body: '{}',
     recipient_pubkeys: recipients,
   }),
+}))
+vi.mock('../lib/body-crypto', async (orig) => ({
+  ...(await orig<typeof import('../lib/body-crypto')>()),
+  openClientBody: async () => {
+    openCalls++
+    if (failOpen) throw new Error('refused')
+    return wrapProtectedHeaders('Salary review', 'the number is 90')
+  },
 }))
 vi.mock('../lib/server-draft', async (orig) => ({
   ...(await orig<typeof import('../lib/server-draft')>()),
@@ -77,6 +87,10 @@ vi.mock('../lib/api', async (orig) => ({
     get: async (id: string) => {
       if (failGet) throw new Error('network down')
       return { data: originals[id] ?? null }
+    },
+    getAttachment: async (_id: string, attachmentId: string) => {
+      if (attachmentId === 'broken') throw new Error('gone')
+      return { data: { attachment_id: attachmentId, filename: 'x', content_type: 'application/pdf', data_base64: btoa('pdf') } }
     },
     send: async (req: SendEmailRequest) => {
       sent.push(req)
@@ -136,6 +150,8 @@ beforeEach(() => {
   claimDrafts('me')
   originals = { 'orig-enc': encryptedOriginal, 'orig-plain': plainOriginal, [received.id]: received, 'd1': { id: 'd1' } }
   failGet = false
+  failOpen = false
+  openCalls = 0
   refuseEncrypted = false
   // The user opened and decrypted the original: its protected subject is cached.
   cacheProtectedSubject('orig-enc', 'Salary review')
@@ -301,5 +317,89 @@ describe('wider rules', () => {
     expect(sent).toHaveLength(1)
     expect(screen.getByRole('alert').textContent).toMatch(/replying to an encrypted message/)
     expect(screen.getByRole('button', { name: 'Send without encryption anyway' })).toBeTruthy()
+  })
+})
+
+const bodyBox = () => screen.getByPlaceholderText('Write your message...') as HTMLTextAreaElement
+const subjectBox = () => screen.getByPlaceholderText('Email subject') as HTMLInputElement
+const sendButton = () => screen.getByText('Send') as HTMLButtonElement
+const fillTo = () => fireEvent.change(screen.getByPlaceholderText('recipient@example.com'), { target: { value: 'bob@cloistr.xyz' } })
+
+// Each test forwards its own message: opened text is remembered for the page's life.
+const encryptedAs = (id: string, extra = {}) => ({ [id]: { ...encryptedOriginal, id, ...extra } })
+
+describe('forward carries the original', () => {
+  it('decrypts an unopened message first, and forwards its real subject and text', async () => {
+    originals = { ...originals, ...encryptedAs('fw-1') }
+    await open('/compose?forward=fw-1')
+    await waitFor(() => expect(bodyBox().value).toContain('the number is 90'), { timeout: 3000 })
+    expect(subjectBox().value).toBe('Fwd: Salary review')
+    expect(bodyBox().value).toContain('Subject: Salary review')
+    expect(bodyBox().value).not.toContain('Encrypted message')
+    expect(radio('client').checked).toBe(true)
+  })
+
+  it('nothing to forward: says so, blocks Send even with text typed, and can be tried again', async () => {
+    failOpen = true
+    originals = { ...originals, ...encryptedAs('fw-2') }
+    await open('/compose?forward=fw-2')
+    await screen.findByText(/could not be decrypted, so there is nothing to forward/, {}, { timeout: 3000 })
+    fillTo()
+    fireEvent.change(subjectBox(), { target: { value: 'typed' } })
+    fireEvent.change(bodyBox(), { target: { value: 'typed note' } })
+    expect(sendButton().disabled).toBe(true)
+    fireEvent.click(sendButton())
+    await new Promise((r) => setTimeout(r, 1800)) // autosave runs after 1.5 s
+    expect(sent).toHaveLength(0)
+    expect(sessionStorage.getItem('email_draft_forward_fw-2')).toBeNull()
+
+    failOpen = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(bodyBox().value).toContain('the number is 90'), { timeout: 3000 })
+    expect(bodyBox().value.startsWith('typed note')).toBe(true)
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 3000 })
+  })
+
+  it('brings the attachments, and names the ones it could not', async () => {
+    originals = {
+      ...originals,
+      ...encryptedAs('fw-3', {
+        attachments: [
+          { attachment_id: 'ok', filename: 'good.pdf' },
+          { attachment_id: 'broken', filename: 'broken.pdf' },
+          { attachment_id: 'lost', filename: 'lost.pdf', missing: true },
+        ],
+      }),
+    }
+    await open('/compose?forward=fw-3')
+    expect((await screen.findByText(/Not included from the original/, {}, { timeout: 3000 })).textContent).toContain('broken.pdf, lost.pdf')
+    expect(screen.getByText('good.pdf')).toBeTruthy()
+  })
+
+  it('a plain message with only a formatted version is forwarded with its text', async () => {
+    originals = { ...originals, 'fw-4': { ...plainOriginal, id: 'fw-4', body: '', html_body: '<style>p{}</style><p>Meet at <b>noon</b></p><p>Bye</p>' } }
+    await open('/compose?forward=fw-4')
+    await waitFor(() => expect(bodyBox().value).toMatch(/Meet at noon\n+Bye/), { timeout: 3000 })
+    expect(bodyBox().value).not.toContain('p{}')
+    expect(openCalls).toBe(0)
+  })
+})
+
+describe('quote in a reply to encrypted mail', () => {
+  it('is left out, not empty, when the message was not opened, and nothing is decrypted unasked', async () => {
+    originals = { ...originals, ...encryptedAs('re-1') }
+    await open('/compose?reply=re-1')
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
+    expect(bodyBox().value).not.toContain('wrote:')
+    expect(openCalls).toBe(0)
+  })
+
+  it('is the decrypted text once the message was opened', async () => {
+    const { openMessage } = await import('../lib/open-message')
+    originals = { ...originals, ...encryptedAs('re-2') }
+    await openMessage(originals['re-2'] as never, me.signer as never)
+    await open('/compose?reply=re-2')
+    await waitFor(() => expect(bodyBox().value).toContain('> the number is 90'), { timeout: 3000 })
+    expect(radio('client').checked).toBe(true)
   })
 })
