@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { nip44, generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools'
 import type { SignerInterface } from '@cloistr/auth'
 import { buildClientModeSend } from './email-compose'
@@ -39,6 +39,11 @@ function delayedSigner(delayMs: number) {
 }
 
 const DELAY = 100
+
+// 27 signer calls one after the other take 3 s on an idle machine, and a busy
+// CI runner needs several times that. The comparison below is the test, not
+// this limit.
+vi.setConfig({ testTimeout: 60_000 })
 
 const recipients = Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`r${i}@example.com`, getPublicKey(generateSecretKey())]))
 const attachments = [1, 2, 3].map((i) => ({ filename: `f${i}.bin`, data_base64: btoa(`file ${i}`) }))
