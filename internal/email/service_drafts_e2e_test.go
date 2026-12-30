@@ -9,6 +9,7 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
@@ -19,13 +20,9 @@ import (
 // can open (the server never holds its plaintext), and server-mode drafts are
 // refused because they would need the server to encrypt.
 //
-//	Run with: DATABASE_URL='postgres://...?sslmode=disable&search_path=email,public' \
-//	  go test ./internal/email/ -run ServerDrafts -v
+// Needs a Postgres; see internal/testdb.
 func TestE2EServerDrafts(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e drafts test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 

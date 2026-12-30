@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/gorilla/mux"
 	_ "github.com/lib/pq"
 	"go.uber.org/zap"
@@ -64,29 +62,11 @@ func testUserMiddleware(next http.Handler) http.Handler {
 // alice and bob.
 func testDB(t *testing.T) *storage.PostgreSQL {
 	t.Helper()
-	adminURL := os.Getenv("TEST_PG_ADMIN_URL")
-	if adminURL == "" {
-		t.Skip("set TEST_PG_ADMIN_URL to run the handler tests against a real Postgres")
-	}
-	admin, err := sql.Open("postgres", adminURL)
-	if err != nil {
-		t.Fatalf("open admin: %v", err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	name := fmt.Sprintf("contacts_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
-		t.Fatalf("create database: %v", err)
-	}
-	u, _ := url.Parse(adminURL)
-	u.Path = "/" + name
-	sqlDB, err := sql.Open("postgres", u.String())
+	sqlDB, err := sql.Open("postgres", testdb.Empty(t))
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = sqlDB.Close()
-		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
-	})
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	// Production's role defaults to search_path email, public; a throwaway
 	// superuser database does not, so pin one connection and set it there.
 	sqlDB.SetMaxOpenConns(1)

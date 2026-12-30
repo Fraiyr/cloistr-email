@@ -2,11 +2,11 @@ package email
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
@@ -16,13 +16,9 @@ import (
 // unread badge all agree. The page's own response is not enough; it used to
 // say "read" while the row stayed unread.
 //
-//	Run with: DATABASE_URL='postgres://...?sslmode=disable&search_path=email,public' \
-//	  go test ./internal/email/ -run OpeningMail -v
+// Needs a Postgres; see internal/testdb.
 func TestE2EOpeningMailSavesRead(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e open-marks-read test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 

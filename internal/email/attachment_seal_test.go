@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
@@ -162,13 +162,9 @@ func TestInboundUploaderRequiresSealerAndKey(t *testing.T) {
 // their wrapped key, GetAttachment returns the original bytes, and a missing,
 // tampered or wrong key fails closed with no bytes.
 //
-//	Run with: DATABASE_URL='postgres://...?sslmode=disable&search_path=email,public' \
-//	  go test ./internal/email/ -run SealedAttachments -v
+// Needs a Postgres; see internal/testdb.
 func TestE2ESealedAttachments(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e sealed-attachment test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 

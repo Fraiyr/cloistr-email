@@ -3,12 +3,12 @@ package email
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	_ "github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip44"
@@ -25,7 +25,7 @@ import (
 // the boundary; this proves the Service uses it correctly with genuine crypto.
 // It does NOT exercise the live bunker RPC, the SMTP wire, or the HTTP layer.
 //
-// Run with: DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/cloistr_email_e2e?sslmode=disable go test ./internal/email/ -run E2E -v
+// Needs a Postgres; see internal/testdb.
 
 // localNIP44Signer is a real-crypto encryption.Signer backed by a local key.
 type localNIP44Signer struct {
@@ -101,10 +101,7 @@ type nopResolver struct{}
 func (nopResolver) ResolvePubkey(ctx context.Context, email string) (string, error) { return "", nil }
 
 func TestE2EServerSideEncryptionRoundTrip(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e encryption test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 
@@ -113,6 +110,9 @@ func TestE2EServerSideEncryptionRoundTrip(t *testing.T) {
 		t.Fatalf("connect db: %v", err)
 	}
 	defer func() { _ = db.Close() }()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	// Sender keypair (stands in for the user's bunker key).
 	sk := nostr.GeneratePrivateKey()
@@ -214,10 +214,7 @@ func TestE2EServerSideEncryptionRoundTrip(t *testing.T) {
 // the onboarding flow) must get an empty inbox, NOT a 500. Regression test for
 // ListEmails returning `user not found` as an error.
 func TestE2EListEmailsUnprovisionedUser(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e list test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 
@@ -226,6 +223,9 @@ func TestE2EListEmailsUnprovisionedUser(t *testing.T) {
 		t.Fatalf("connect db: %v", err)
 	}
 	defer func() { _ = db.Close() }()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	// ListEmails only touches s.db; the other deps are irrelevant here.
 	svc := NewService(nil, nil, nil, db, logger)

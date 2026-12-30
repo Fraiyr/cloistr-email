@@ -2,23 +2,23 @@ package storage
 
 import (
 	"context"
-	"os"
 	"testing"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"go.uber.org/zap"
 )
 
 func TestE2EDomainsCRUD(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the domains CRUD e2e test")
-	}
+	dbURL := testdb.Fresh(t)
 	db, err := NewPostgres(dbURL, zap.NewNop())
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	key := "-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----"
 	d := &Domain{Domain: "e2e-test.example", DKIMSelector: "mail", DKIMPrivateKey: &key, Verified: true, Active: true}
