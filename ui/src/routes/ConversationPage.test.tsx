@@ -40,6 +40,7 @@ const THREAD = {
       thread_id: 't1',
       new_participant: false,
       folder: 'INBOX',
+      direction: 'received',
       created_at: '2026-12-01T10:00:00Z',
       nostr_verified: true,
     },
@@ -55,6 +56,7 @@ const THREAD = {
       thread_id: 't1',
       new_participant: true,
       folder: 'INBOX',
+      direction: 'received',
       created_at: '2026-12-02T10:00:00Z',
     },
     {
@@ -72,6 +74,7 @@ const THREAD = {
       // the warning must show even though alice is already a participant.
       sender_check: 'failed',
       folder: 'INBOX',
+      direction: 'received',
       created_at: '2026-12-03T10:00:00Z',
       message_id: '<m3@cloistr.xyz>',
       references: '<m1@cloistr.xyz> <m2@cloistr.xyz>',

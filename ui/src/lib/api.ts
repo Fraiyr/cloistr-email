@@ -433,8 +433,9 @@ export const threadAPI = {
   archive: (threadId: string) =>
     apiV2.patch(`/email/thread/${encodeURIComponent(threadId)}/archive`, {}),
 
-  delete: (threadId: string) =>
-    apiV2.delete(`/email/thread/${encodeURIComponent(threadId)}`),
+  // Deletes the named messages; `remaining` counts any others left in it.
+  delete: (threadId: string, ids: string[]) =>
+    apiV2.delete<{ remaining: number }>(`/email/thread/${encodeURIComponent(threadId)}`, { data: { ids } }),
 }
 
 // ============================================================================

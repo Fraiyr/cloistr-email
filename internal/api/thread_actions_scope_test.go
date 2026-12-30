@@ -25,12 +25,13 @@ func TestThreadActionsOnAnotherMailboxAre404(t *testing.T) {
 	e := insertTestEmail(t, db, owner, "<scope@thread.test>", "", "alice@test.com", owner, "received", "")
 	threadID := *e.ThreadID
 
+	body := `{"ids":["` + e.ID + `"]}`
 	call := func(method, action, caller string) int {
 		path := "/api/v2/email/thread/" + threadID
 		if action != "" {
 			path += "/" + action
 		}
-		req := httptest.NewRequest(method, path, nil)
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req = req.WithContext(context.WithValue(req.Context(), contextKeyUserID, caller))
 		req = mux.SetURLVars(req, map[string]string{"thread_id": threadID})
 		w := httptest.NewRecorder()
@@ -66,6 +67,13 @@ func TestThreadActionsOnAnotherMailboxAre404(t *testing.T) {
 	if code := call(http.MethodPatch, "read", owner); code != http.StatusOK {
 		t.Errorf("owner PATCH read: code %d, want 200", code)
 	}
+	named := body
+	for _, body = range []string{"", "{}", `{"ids":[]}`, `{"ids":["x"]}`} {
+		if code := call(http.MethodDelete, "", owner); code != http.StatusBadRequest {
+			t.Errorf("DELETE with body %q: code %d, want 400", body, code)
+		}
+	}
+	body = named
 	if code := call(http.MethodDelete, "", owner); code != http.StatusOK {
 		t.Errorf("owner DELETE: code %d, want 200", code)
 	}
@@ -73,4 +81,3 @@ func TestThreadActionsOnAnotherMailboxAre404(t *testing.T) {
 		t.Errorf("second DELETE: code %d, want 404", code)
 	}
 }
-

@@ -5,7 +5,7 @@ import { threadAPI, type ThreadMessage } from '../lib/api'
 import AttachmentList from '../components/AttachmentList'
 import MessageBody from '../components/MessageBody'
 import { clientModeSigner } from '../lib/client-signer'
-import { messageText } from '../lib/email-compose'
+import { messageText, replyRecipients } from '../lib/email-compose'
 import { openMessage } from '../lib/open-message'
 import { cachedProtectedSubject } from '../lib/protected-headers'
 import { useNostrAuth } from '@cloistr/auth'
@@ -19,11 +19,12 @@ function firstLine(body: string | undefined): string {
   return line.length > 140 ? line.slice(0, 140) + '…' : line
 }
 
-const received = (m: ThreadMessage) => m.direction !== 'sent'
+const received = (m: ThreadMessage) => m.direction === 'received'
+const notDraft = (m: ThreadMessage) => m.direction !== 'draft'
 
 /** The delete question: how much goes, and whose, as anybody can join a conversation. */
 function deleteQuestion(messages: ThreadMessage[]): string {
-  const going = messages.filter((m) => m.direction !== 'draft')
+  const going = messages.filter(notDraft)
   const people = [...new Map(going.map((m) => [m.from.toLowerCase(), m.from])).values()]
   const shown = people.slice(0, 5).join(', ') + (people.length > 5 ? ` and ${people.length - 5} more` : '')
   const count = going.length === 1 ? '1 message' : `${going.length} messages`
@@ -72,7 +73,8 @@ export default function ConversationPage() {
   const newest = messages[messages.length - 1]
   // A reply answers the newest message somebody else wrote. Compose works out
   // the recipients, and what of it must stay encrypted.
-  const answered = [...messages].reverse().find(received) ?? newest
+  const newestFirst = [...messages].reverse()
+  const answered = newestFirst.find(received) ?? newestFirst.find(notDraft) ?? newest
   const anyUnread = messages.some((m) => received(m) && !m.read_at)
 
   const readMutation = useMutation({
@@ -93,10 +95,12 @@ export default function ConversationPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: () => (threadId ? threadAPI.delete(threadId) : Promise.reject('No thread id')),
-    onSuccess: () => {
+    // Only what the user was asked about: a message may arrive meanwhile.
+    mutationFn: (ids: string[]) => (threadId ? threadAPI.delete(threadId, ids) : Promise.reject('No thread id')),
+    onSuccess: ({ data }) => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
-      navigate('/inbox')
+      if (data.remaining > 0) queryClient.invalidateQueries({ queryKey: ['thread', threadId] })
+      else navigate('/inbox')
     },
   })
 
@@ -186,7 +190,7 @@ export default function ConversationPage() {
         </button>
         <button
           onClick={() => {
-            if (confirm(deleteQuestion(messages))) deleteMutation.mutate()
+            if (confirm(deleteQuestion(messages))) deleteMutation.mutate(messages.filter(notDraft).map((m) => m.id))
           }}
           disabled={deleteMutation.isPending}
           className="min-h-[44px] px-3 py-2 text-sm text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 disabled:opacity-50 transition"
@@ -198,6 +202,12 @@ export default function ConversationPage() {
       {failed.length > 0 && (
         <div role="alert" className="mx-4 mt-2 p-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
           {failed.join(' ')} Please try again.
+        </div>
+      )}
+
+      {deleteMutation.isSuccess && deleteMutation.data.data.remaining > 0 && (
+        <div role="status" className="mx-4 mt-2 p-3 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">
+          A new message arrived in this conversation, so it was not deleted. The messages you saw before are gone.
         </div>
       )}
 
@@ -309,13 +319,16 @@ export default function ConversationPage() {
 
       {/* Replies are written in Compose, the one place that decides how a reply
           to encrypted mail may be sent, and that keeps unfinished text. */}
-      <div className="p-4 border-t flex gap-2 flex-wrap">
+      <div className="p-4 border-t flex items-center gap-2 flex-wrap">
         <button
           onClick={() => navigate(`/compose?reply=${answered.id}`)}
-          className="min-h-[44px] px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover transition text-sm"
+          className="min-h-[44px] max-w-full px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover transition text-sm break-all"
         >
-          Reply
+          Reply to {replyRecipients(answered, false).to}
         </button>
+        {answered.new_participant && (
+          <span className="text-xs px-1.5 py-0.5 rounded bg-cloistr-warning/10 text-cloistr-warning">New in this conversation</span>
+        )}
         <button
           onClick={() => navigate(`/compose?reply=${answered.id}&all=1`)}
           className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover transition text-sm"

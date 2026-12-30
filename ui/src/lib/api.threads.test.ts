@@ -36,10 +36,10 @@ describe('threadAPI URL encoding', () => {
     expect(spy).toHaveBeenNthCalledWith(3, `/email/thread/${encoded}/archive`, {})
   })
 
-  it('delete encodes the id', async () => {
+  it('delete encodes the id and names the messages', async () => {
     const spy = vi.spyOn(apiV2, 'delete').mockResolvedValue({ data: {} } as never)
-    await threadAPI.delete('weird?id=1')
-    expect(spy).toHaveBeenCalledWith(`/email/thread/${encodeURIComponent('weird?id=1')}`)
+    await threadAPI.delete('weird?id=1', ['m1'])
+    expect(spy).toHaveBeenCalledWith(`/email/thread/${encodeURIComponent('weird?id=1')}`, { data: { ids: ['m1'] } })
   })
 
   it('list passes group=thread alongside the other list params', async () => {

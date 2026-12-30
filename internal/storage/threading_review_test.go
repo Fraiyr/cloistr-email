@@ -46,7 +46,7 @@ func TestThreadExistsIsScopedToMailbox(t *testing.T) {
 	check(mbA, legacy, true)
 	check(mbB, legacy, false)
 
-	if err := db.DeleteThread(ctx, mbA, *e.ThreadID); err != nil {
+	if _, err := db.DeleteThread(ctx, mbA, *e.ThreadID, []string{e.ID}); err != nil {
 		t.Fatalf("DeleteThread: %v", err)
 	}
 	check(mbA, *e.ThreadID, false)

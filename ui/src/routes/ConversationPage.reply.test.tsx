@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   gets: 0,
   peeks: 0,
   failArchive: false,
+  arrives: null as Record<string, unknown> | null,
+  deleted: [] as string[][],
   sent: [] as unknown[],
 }))
 
@@ -55,6 +57,13 @@ vi.mock('../lib/api', async (orig) => {
         state.messages = state.messages.map((m) => ({ ...m, read_at: undefined }))
         return { data: {} }
       },
+      // As the server: only the named messages go, and never a draft.
+      delete: async (_id: string, ids: string[]) => {
+        state.deleted.push(ids)
+        if (state.arrives) state.messages = [...state.messages, state.arrives]
+        state.messages = state.messages.filter((m) => m.direction === 'draft' || !ids.includes(m.id as string))
+        return { data: { remaining: state.messages.filter((m) => m.direction !== 'draft').length } }
+      },
       archive: async () => {
         if (state.failArchive) throw new Error('500')
         return { data: {} }
@@ -89,7 +98,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   claimDrafts('me')
-  Object.assign(state, { gets: 0, peeks: 0, failArchive: false, sent: [] })
+  Object.assign(state, { gets: 0, peeks: 0, failArchive: false, arrives: null, deleted: [], sent: [] })
 })
 afterEach(cleanup)
 
@@ -107,7 +116,7 @@ async function show(messages: Record<string, unknown>[]) {
       </MemoryRouter>
     </QueryClientProvider>,
   )
-  await screen.findByRole('button', { name: 'Reply' })
+  await screen.findByRole('button', { name: /^Reply to / })
 }
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
 const box = (ph: string) => screen.getByPlaceholderText(ph) as HTMLInputElement
@@ -119,11 +128,31 @@ const radio = (mode: string) => document.querySelector(`input[type=radio][value=
 describe('who a reply goes to', () => {
   it('the newest message somebody else sent, not the user, when the user wrote last', async () => {
     await show([msg({ from: 'alice@example.org', body: 'question' }), msg({ from: ME, to: ['alice@example.org'], direction: 'sent', body: 'my own answer' })])
-    press('Reply')
+    press(/^Reply to /)
     await composed()
     expect(to()).toBe('alice@example.org')
     expect(box('Write your message...').value).toContain('> question')
     expect(box('Write your message...').value).not.toContain('my own answer')
+  })
+
+  it('never a draft, and the button names who gets it', async () => {
+    await show([msg({ from: 'alice@example.org', body: 'question' }), msg({ from: ME, to: ['alice@example.org'], direction: 'draft', body: 'half written' })])
+    press('Reply to alice@example.org')
+    await composed()
+    expect(to()).toBe('alice@example.org')
+    expect(box('Write your message...').value).not.toContain('half written')
+  })
+
+  it('a newcomer is marked beside the button that would answer them', async () => {
+    await show([msg({ from: 'alice@example.org' }), msg({ from: 'eve@evil.example', new_participant: true })])
+    const button = screen.getByRole('button', { name: 'Reply to eve@evil.example' })
+    expect(button.parentElement?.textContent).toContain('New in this conversation')
+  })
+
+  it('no mark when the one answered is known', async () => {
+    await show([msg({ from: 'eve@evil.example', new_participant: true }), msg({ from: 'alice@example.org' })])
+    const button = screen.getByRole('button', { name: 'Reply to alice@example.org' })
+    expect(button.parentElement?.textContent).not.toContain('New in this conversation')
   })
 
   it('the original recipients when nobody has answered yet', async () => {
@@ -142,7 +171,7 @@ describe('who a reply goes to', () => {
 
   it('keeps the thread: bare ids, and the whole chain of references', async () => {
     await show([msg({ message_id: '<m3@x>', references: '<m1@x> <m2@x>' })])
-    press('Reply')
+    press(/^Reply to /)
     await composed()
     fireEvent.click(screen.getByText('Send'))
     await waitFor(() => expect(state.sent).toHaveLength(1), { timeout: 3000 })
@@ -160,7 +189,7 @@ describe('encrypted messages in a conversation', () => {
     expect(screen.getAllByText('Salary review').length).toBeGreaterThan(0)
   })
 
-  it.each([['Reply', /^Reply$/], ['Reply all', /^Reply all$/], ['Forward', /^Forward message from alice/]])(
+  it.each([['Reply', /^Reply to /], ['Reply all', /^Reply all$/], ['Forward', /^Forward message from alice/]])(
     '%s starts encrypted, and plain needs the confirm',
     async (_name, button) => {
       await show([encrypted()])
@@ -225,6 +254,23 @@ describe('the conversation itself', () => {
     expect(ask).toHaveBeenCalledWith(
       'Delete 3 messages from 2 people (Alice@example.org, eve@evil.example)? Your unfinished draft is kept.',
     )
+    ask.mockRestore()
+  })
+
+  it('deletes the messages shown, and shows one that arrived meanwhile', async () => {
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const shown = [msg({}), msg({ from: ME, direction: 'draft' })]
+    state.arrives = msg({ from: 'eve@evil.example', body: 'just arrived' })
+    await show(shown)
+    press('Delete')
+    expect((await screen.findByRole('status')).textContent).toMatch(/new message arrived.*not deleted/)
+    expect(state.deleted).toEqual([[shown[0].id]])
+    expect(await screen.findByText('just arrived')).toBeTruthy()
+    expect(screen.queryByText('the inbox')).toBeNull()
+
+    state.arrives = null
+    press('Delete')
+    await screen.findByText('the inbox')
     ask.mockRestore()
   })
 

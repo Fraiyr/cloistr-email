@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1118,7 +1119,8 @@ func (h *EmailHandler) PatchThreadActionV2(w http.ResponseWriter, r *http.Reques
 	h.respondJSON(w, http.StatusOK, map[string]string{"status": action})
 }
 
-// DeleteThreadV2 handles DELETE /email/thread/{thread_id}.
+// DeleteThreadV2 handles DELETE /email/thread/{thread_id} with {"ids": [...]},
+// the messages the user was shown. "remaining" counts those that are left.
 func (h *EmailHandler) DeleteThreadV2(w http.ResponseWriter, r *http.Request) {
 	userNpub := getUserID(r.Context())
 	if userNpub == "" {
@@ -1129,6 +1131,15 @@ func (h *EmailHandler) DeleteThreadV2(w http.ResponseWriter, r *http.Request) {
 	threadID := mux.Vars(r)["thread_id"]
 	if !isValidUUID(threadID) {
 		errors.NotFound("RESOURCE_NOT_FOUND", "thread not found").WriteResponse(w)
+		return
+	}
+
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+	if err != nil || len(body.IDs) == 0 || slices.ContainsFunc(body.IDs, func(id string) bool { return !isValidUUID(id) }) {
+		errors.BadRequest("VALIDATION_FAILED", "ids must name the messages to delete").WriteResponse(w)
 		return
 	}
 
@@ -1149,11 +1160,12 @@ func (h *EmailHandler) DeleteThreadV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.emailSvc.DB().DeleteThread(r.Context(), mailboxPubkey, threadID); err != nil {
+	left, err := h.emailSvc.DB().DeleteThread(r.Context(), mailboxPubkey, threadID, body.IDs)
+	if err != nil {
 		h.logger.Error("Failed to delete thread", zap.Error(err))
 		errors.InternalError("INTERNAL_ERROR", "failed to delete thread").WriteResponse(w)
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	h.respondJSON(w, http.StatusOK, map[string]any{"status": "deleted", "remaining": left})
 }
