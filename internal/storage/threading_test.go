@@ -207,11 +207,10 @@ func TestNormalisationBackfillGroupsOldBracketedIDs(t *testing.T) {
 // Test 2: late-parent P-C-G
 // ───────────────────────────────────────────────────────────────────────────
 
-// TestLateParentPCGAllMoveToPThread exercises the late-parent merge (design
-// step 4): child C arrives before parent P, grandchild G replies to C.  When P
-// finally arrives it names C as its child; ALL rows carrying C's thread_id (C
-// and G) must move to P's thread in that same transaction.
-func TestLateParentPCGAllMoveToPThread(t *testing.T) {
+// TestLateParentJoinsItsReplies: child C arrives before its parent P, and
+// grandchild G replies to C. When P arrives it joins their conversation; C and
+// G are not moved.
+func TestLateParentJoinsItsReplies(t *testing.T) {
 	_, db := threadTestDB(t)
 	ctx := context.Background()
 	mb := makePubkey(0x03)
@@ -241,21 +240,10 @@ func TestLateParentPCGAllMoveToPThread(t *testing.T) {
 	if err := db.CreateEmail(ctx, eP); err != nil {
 		t.Fatalf("create P: %v", err)
 	}
-	tidP := *eP.ThreadID
-
-	// C's old thread must have been entirely absorbed into P's thread.
-	if tidP == tidC {
-		t.Fatal("P must start a new thread (or take C's thread) — it cannot be tidC since P arrived after C created tidC")
-	}
-
-	tidCNow := getThreadID(t, db, eC.ID)
-	tidGNow := getThreadID(t, db, eG.ID)
-
-	if tidCNow != tidP {
-		t.Errorf("C should be in P's thread after P arrived: got %s want %s", tidCNow, tidP)
-	}
-	if tidGNow != tidP {
-		t.Errorf("G should be in P's thread after P arrived: got %s want %s", tidGNow, tidP)
+	for name, id := range map[string]string{"P": eP.ID, "C": eC.ID, "G": eG.ID} {
+		if got := getThreadID(t, db, id); got != tidC {
+			t.Errorf("%s is in thread %s, want %s", name, got, tidC)
+		}
 	}
 }
 

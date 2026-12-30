@@ -69,7 +69,7 @@ func (p *InboundProcessor) deliver(ctx context.Context, parsed *ParsedMessage, t
 
 // maxMessageIDLen is RFC 5322's line limit. A longer ID is no use as one, and
 // would not fit the database's index.
-const maxMessageIDLen = 998
+const maxMessageIDLen = storage.MaxMessageIDLen
 
 // usableMessageID returns the message's own ID, or "" when it has none worth
 // the name: missing, blank, "<>", or with unprintable characters. Senders that

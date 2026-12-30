@@ -12,9 +12,14 @@ import (
 	"github.com/lib/pq"
 )
 
+// MaxMessageIDLen is RFC 5322's line limit. A longer id is no use as one, and
+// indexing it would make Postgres refuse the message.
+const MaxMessageIDLen = 998
+
 // normMessageID normalises a single Message-ID value: trims whitespace and
 // strips every leading '<' and every trailing '>' so that <<id@host>>,
-// <id@host>, and id@host all produce the same string.
+// <id@host>, and id@host all produce the same string. An id over
+// MaxMessageIDLen counts as none.
 func normMessageID(id string) string {
 	id = strings.TrimSpace(id)
 	for strings.HasPrefix(id, "<") {
@@ -23,7 +28,11 @@ func normMessageID(id string) string {
 	for strings.HasSuffix(id, ">") {
 		id = id[:len(id)-1]
 	}
-	return strings.TrimSpace(id)
+	id = strings.TrimSpace(id)
+	if len(id) > MaxMessageIDLen {
+		return ""
+	}
+	return id
 }
 
 // collectRefIDsNorm merges the In-Reply-To and References fields of an email
@@ -94,96 +103,59 @@ func ComputeSenderCheck(
 	return "none"
 }
 
-// threadEmailTx assigns thread_id to email and applies late-parent merging
-// inside the already-open transaction tx.  The advisory lock on the mailbox
-// must be held by the caller BEFORE this function is called.
+// threadEmailTx assigns email.ThreadID inside the already-open transaction tx.
+// The advisory lock on the mailbox must be held by the caller BEFORE this
+// function is called.
 //
-// Steps:
-//  1. If the email has parent ids in ref_ids_norm, find the most recent
-//     row in the same mailbox whose message_id_norm is in that set → take
-//     its thread_id as this message's thread.
-//  2. Otherwise start a new thread (random UUID).
-//  3. Set email.ThreadID.
-//  4. Late-parent merge: find rows whose ref_ids_norm contains this message's
-//     message_id_norm and whose thread_id differs from the chosen one; move
-//     ALL rows of those orphan threads to this message's thread.
+// The message joins one conversation: the one of the newest message it answers,
+// else the one of the oldest message that answers it (a reply can arrive before
+// its parent), else a new one. It never moves other messages: anybody can put
+// known ids in a header, so joining two existing conversations would let a
+// stranger tie unrelated mail together, to be archived or deleted as one.
 func threadEmailTx(ctx context.Context, tx *sql.Tx, email *Email) error {
-	msgNorm := normMessageID(func() string {
-		if email.MessageID != nil {
-			return *email.MessageID
+	find := func(what, query string, arg interface{}) (string, error) {
+		var tid string
+		err := tx.QueryRowContext(ctx, query, email.MailboxPubkey, arg, email.ID).Scan(&tid)
+		if err != nil && err != sql.ErrNoRows {
+			return "", fmt.Errorf("threading %s lookup: %w", what, err)
 		}
-		return ""
-	}())
+		return tid, nil
+	}
 
-	// Step 1: look up an existing thread from the parent ids.
-	var chosenThreadID string
+	var threadID string
+	var err error
 	if len(email.RefIDsNorm) > 0 {
-		row := tx.QueryRowContext(ctx, `
+		if threadID, err = find("parent", `
 			SELECT COALESCE(thread_id::text, id::text)
 			FROM emails
 			WHERE mailbox_pubkey = $1
 			  AND message_id_norm = ANY($2)
+			  AND id <> $3
 			  AND deleted_at IS NULL
 			ORDER BY created_at DESC
 			LIMIT 1
-		`, email.MailboxPubkey, pq.Array(email.RefIDsNorm))
-		if err := row.Scan(&chosenThreadID); err != nil && err != sql.ErrNoRows {
-			return fmt.Errorf("threading parent lookup: %w", err)
+		`, pq.Array(email.RefIDsNorm)); err != nil {
+			return err
 		}
 	}
-
-	// Step 2: assign or create thread.
-	if chosenThreadID == "" {
-		chosenThreadID = uuid.New().String()
-	}
-	email.ThreadID = &chosenThreadID
-
-	// Step 3: late-parent merge – rows in this mailbox that name this message
-	// as a parent but were assigned a different thread.
-	if msgNorm != "" {
-		rows, err := tx.QueryContext(ctx, `
-			SELECT DISTINCT COALESCE(thread_id::text, id::text)
+	if threadID == "" && email.MessageIDNorm != "" {
+		if threadID, err = find("late-parent", `
+			SELECT COALESCE(thread_id::text, id::text)
 			FROM emails
 			WHERE mailbox_pubkey = $1
 			  AND ref_ids_norm @> ARRAY[$2]::text[]
-			  AND COALESCE(thread_id::text, id::text) != $3
+			  AND id <> $3
 			  AND deleted_at IS NULL
-		`, email.MailboxPubkey, msgNorm, chosenThreadID)
-		if err != nil {
-			return fmt.Errorf("threading late-parent lookup: %w", err)
-		}
-		var orphanThreadIDs []string
-		for rows.Next() {
-			var tid string
-			if err := rows.Scan(&tid); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("threading late-parent scan: %w", err)
-			}
-			orphanThreadIDs = append(orphanThreadIDs, tid)
-		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("threading late-parent rows: %w", err)
-		}
-
-		if len(orphanThreadIDs) > 0 {
-			// Move all rows carrying an orphan thread_id into the chosen thread.
-			// Rows that have thread_id IS NULL (COALESCE produced the row's own
-			// id) need their thread_id set directly.
-			for _, orphan := range orphanThreadIDs {
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE emails
-					SET thread_id = $1::uuid
-					WHERE mailbox_pubkey = $2
-					  AND (thread_id = $3::uuid OR (thread_id IS NULL AND id = $3::uuid))
-					  AND deleted_at IS NULL
-				`, chosenThreadID, email.MailboxPubkey, orphan); err != nil {
-					return fmt.Errorf("threading merge orphan thread %s: %w", orphan, err)
-				}
-			}
+			ORDER BY created_at ASC
+			LIMIT 1
+		`, email.MessageIDNorm); err != nil {
+			return err
 		}
 	}
-
+	if threadID == "" {
+		threadID = uuid.New().String()
+	}
+	email.ThreadID = &threadID
 	return nil
 }
 

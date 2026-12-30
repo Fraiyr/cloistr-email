@@ -747,7 +747,7 @@ func appendEmailFilter(baseQuery string, args []interface{}, argCount int, filte
 	if filter.Search != "" {
 		argCount++
 		searchArg := argCount
-		baseQuery += fmt.Sprintf(" AND (subject ILIKE $%d OR body ILIKE $%d)", searchArg, searchArg)
+		baseQuery += fmt.Sprintf(" AND (subject ILIKE $%d OR (body ILIKE $%d AND is_encrypted IS NOT TRUE))", searchArg, searchArg)
 		args = append(args, "%"+filter.Search+"%")
 	}
 	if len(filter.Labels) > 0 {
@@ -1956,6 +1956,51 @@ func (db *PostgreSQL) GetAddressesByPubkey(ctx context.Context, pubkey string) (
 // Thread operations (migration 015)
 // ============================================================================
 
+// backfillRow threads one stored message. If Postgres refuses the message's own
+// values, it becomes a conversation of its own, so that one bad message cannot
+// keep the rest of the mailbox from being threaded. Any other error (a lost
+// connection, a deadlock) is returned, and the next run tries again.
+func backfillRow(ctx context.Context, tx *sql.Tx, e *Email) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT backfill_row`); err != nil {
+		return fmt.Errorf("backfill: savepoint: %w", err)
+	}
+	err := func() error {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE emails
+			SET message_id_norm = NULLIF($1, ''), ref_ids_norm = $2
+			WHERE id = $3 AND thread_id IS NULL
+		`, e.MessageIDNorm, pq.Array(e.RefIDsNorm), e.ID); err != nil {
+			return fmt.Errorf("backfill: update norm fields: %w", err)
+		}
+		if err := threadEmailTx(ctx, tx, e); err != nil {
+			return fmt.Errorf("backfill: thread email: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE emails SET thread_id = $1::uuid WHERE id = $2`, e.ThreadID, e.ID); err != nil {
+			return fmt.Errorf("backfill: update thread_id: %w", err)
+		}
+		return nil
+	}()
+	var pqErr *pq.Error
+	// Class 22: data exception. Class 54: a limit exceeded, e.g. an index entry.
+	if errors.As(err, &pqErr) && (pqErr.Code.Class() == "22" || pqErr.Code.Class() == "54") {
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT backfill_row`); err != nil {
+			return fmt.Errorf("backfill: rollback row: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE emails SET thread_id = id WHERE id = $1`, e.ID); err != nil {
+			return fmt.Errorf("backfill: solo thread: %w", err)
+		}
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT backfill_row`); err != nil {
+		return fmt.Errorf("backfill: release savepoint: %w", err)
+	}
+	return nil
+}
+
 // backfillLockKey is a session-level advisory lock key used by BackfillThreads
 // to ensure only one replica runs the backfill at a time.
 const backfillLockKey int64 = 0x636c6f697374720A // "cloistr" + 0x0A
@@ -2092,33 +2137,9 @@ func (db *PostgreSQL) BackfillThreads(ctx context.Context) error {
 				}())
 				e.RefIDsNorm = collectRefIDsNorm(inRT, refs)
 
-				// Update the normalised fields first.
-				msgNormVal := sql.NullString{String: e.MessageIDNorm, Valid: e.MessageIDNorm != ""}
-				var refIDsNormPQ interface{}
-				if len(e.RefIDsNorm) > 0 {
-					refIDsNormPQ = pq.Array(e.RefIDsNorm)
-				}
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE emails
-					SET message_id_norm = $1, ref_ids_norm = $2
-					WHERE id = $3 AND thread_id IS NULL
-				`, msgNormVal, refIDsNormPQ, e.ID); err != nil {
+				if err := backfillRow(ctx, tx, e); err != nil {
 					_ = tx.Rollback()
-					return fmt.Errorf("backfill: update norm fields: %w", err)
-				}
-
-				// Now thread this email.
-				if err := threadEmailTx(ctx, tx, e); err != nil {
-					_ = tx.Rollback()
-					return fmt.Errorf("backfill: thread email: %w", err)
-				}
-
-				// Persist thread_id.
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE emails SET thread_id = $1::uuid WHERE id = $2
-				`, e.ThreadID, e.ID); err != nil {
-					_ = tx.Rollback()
-					return fmt.Errorf("backfill: update thread_id: %w", err)
+					return err
 				}
 			}
 
@@ -2415,13 +2436,15 @@ func (db *PostgreSQL) ArchiveThread(ctx context.Context, mailboxPubkey, threadID
 	return nil
 }
 
-// DeleteThread soft-deletes all messages in a thread.
+// DeleteThread soft-deletes a thread's messages. As in ArchiveThread, a draft
+// reply is kept.
 func (db *PostgreSQL) DeleteThread(ctx context.Context, mailboxPubkey, threadID string) error {
 	_, err := db.db.ExecContext(ctx, `
 		UPDATE emails
 		SET deleted_at = CURRENT_TIMESTAMP, status = 'deleted'
 		WHERE mailbox_pubkey = $1
 		  AND (thread_id = $2::uuid OR (thread_id IS NULL AND id = $2::uuid))
+		  AND direction <> 'draft'
 		  AND deleted_at IS NULL
 	`, mailboxPubkey, threadID)
 	if err != nil {
