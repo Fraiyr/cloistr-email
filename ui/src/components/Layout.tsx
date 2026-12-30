@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppShell,
@@ -8,10 +8,12 @@ import {
   useBackendAuth,
   useIsMobile,
 } from '@cloistr/ui/components'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { SIGNER_URL } from '../lib/serviceConfig'
 import { emailAPI, endServerSession } from '../lib/api'
 import { claimDrafts, clearAllDrafts } from '../lib/draft-autosave'
+import { adoptAccount, isAccountReplaced, releaseAccount, useAccountReplaced } from '../lib/page-account'
+import AccountReplaced from './AccountReplaced'
 
 /**
  * Key for the desktop icons-only preference.
@@ -164,15 +166,19 @@ function MailNav({
  */
 
 export default function Layout() {
-  const { isAuthenticated, user, logout } = useBackendAuth()
-  // Drafts saved by another account on this browser are removed before this
-  // one can open them. This runs during render, not in an effect: a child
-  // page's effects (ComposePage restoring a draft) run before the parent's.
-  const claimedFor = useRef<string | null>(null)
-  if (user?.pubkey && claimedFor.current !== user.pubkey) {
+  const { isAuthenticated, user, logout, getAuthHeaders } = useBackendAuth()
+  const queryClient = useQueryClient()
+  // The page belongs to the first account it is shown to. This runs during
+  // render, not in an effect: a child page's effects (ComposePage restoring a
+  // draft) and its requests run before the parent's effects.
+  const pageOwner = useRef<string | null>(null)
+  if (user?.pubkey && pageOwner.current === null) {
+    pageOwner.current = user.pubkey
+    if (adoptAccount(user.pubkey, getAuthHeaders?.()?.Authorization?.replace(/^Bearer /, ''))) queryClient.clear()
     claimDrafts(user.pubkey)
-    claimedFor.current = user.pubkey
   }
+  useEffect(() => releaseAccount, [])
+  const replaced = useAccountReplaced() || (!!user?.pubkey && user.pubkey !== pageOwner.current)
   const navigate = useNavigate()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -206,7 +212,7 @@ export default function Layout() {
   }, undefined)
 
   
-  return (
+  const page = (
     <AppShell
       serviceId="email"
       nav={
@@ -265,6 +271,9 @@ export default function Layout() {
             // auth apps, so unauthenticated users would have no visible prompt.
             onSignIn: () => navigate('/login'),
             onLogout: () => {
+              // The stored session may be somebody else's by now; it is not
+              // this page's to end.
+              if (isAccountReplaced()) return
               // Saved drafts can hold decrypted text: none survive sign-out.
               clearAllDrafts()
               endServerSession()
@@ -279,5 +288,14 @@ export default function Layout() {
         <Footer />
       </div>
     </AppShell>
+  )
+
+  // Hidden, not removed: if the first person signs in again it goes on as it
+  // was, files attached to an unsent message included.
+  return (
+    <>
+      {replaced && <AccountReplaced />}
+      <div style={{ display: replaced ? 'none' : 'contents' }}>{page}</div>
+    </>
   )
 }

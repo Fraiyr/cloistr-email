@@ -27,6 +27,7 @@ import { fetchAttachment, openedMessage, openMessage } from '../lib/open-message
 import { useNostrAuth } from '@cloistr/auth'
 import { cachedProtectedSubject } from '../lib/protected-headers'
 import { composeDraftKey, saveDraft, loadDraft, clearDraft, hasDraftContent } from '../lib/draft-autosave'
+import { onLeaveAccount } from '../lib/page-account'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -308,6 +309,16 @@ export default function ComposePage() {
       setBody(`\n\n-- \n${signature}`)
     }
   }, [originalId, prefilled])
+
+  // Somebody else signed in: save now, or the last words typed would be lost.
+  const saveNow = useRef(() => {})
+  saveNow.current = () => {
+    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
+    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft)) {
+      saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
+    }
+  }
+  useEffect(() => onLeaveAccount(() => saveNow.current()), [])
 
   // Debounced autosave
   useEffect(() => {
