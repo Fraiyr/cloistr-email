@@ -18,6 +18,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ComposeFields, ServerDraftRequest } from '../lib/server-draft'
+import { claimDrafts, loadDraft } from '../lib/draft-autosave'
 
 const created: ServerDraftRequest[] = []
 const updated: Array<{ id: string; req: ServerDraftRequest }> = []
@@ -29,6 +30,8 @@ let capabilities: () => Promise<{ data: { preferred_mode: string } }>
 // When false, buildServerDraft behaves as if no signer can seal (returns null).
 let canSeal = true
 let recipientHasKey = false
+let saveFails = false
+let draftGone = false
 
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
@@ -50,10 +53,14 @@ vi.mock('../lib/server-draft', async (orig) => ({
 vi.mock('../lib/api', async (orig) => ({
   ...(await orig<typeof import('../lib/api')>()),
   emailAPI: {
-    createDraft: async (req: ServerDraftRequest) => (created.push(req), { data: { id: 'srv-1', updated_at: '' } }),
+    createDraft: async (req: ServerDraftRequest) => {
+      if (saveFails) throw new Error('offline')
+      created.push(req)
+      return { data: { id: 'srv-1', updated_at: '' } }
+    },
     updateDraft: async (id: string, req: ServerDraftRequest) => (updated.push({ id, req }), { data: { id, updated_at: '' } }),
     delete: async (id: string) => (deleted.push(id), { data: {} }),
-    get: async (id: string) => (fetched.push(id), { data: { id, to: ['resumed@cloistr.xyz'], subject: 'Resumed subject', body: 'Resumed body', is_encrypted: false } }),
+    get: async (id: string) => (fetched.push(id), { data: draftGone ? null : { id, to: ['resumed@cloistr.xyz'], subject: 'Resumed subject', body: 'Resumed body', is_encrypted: false } }),
     send: async () => ({ data: { status: 'sent' } }),
   },
   keyAPI: {
@@ -71,8 +78,11 @@ beforeEach(() => {
   capabilities = async () => ({ data: { preferred_mode: 'none' } })
   canSeal = true
   recipientHasKey = false
+  saveFails = false
+  draftGone = false
   localStorage.clear()
   sessionStorage.clear()
+  claimDrafts('me')
 })
 afterEach(cleanup)
 
@@ -195,4 +205,48 @@ describe('server drafts: encryption mode', () => {
     expect(last.req.body).toBe('')
     expect(last.req.subject).toBe('')
   }, 20000)
+})
+
+describe('the copy on this device', () => {
+  const stored = () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }])
+  const type = (text: string) => fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: text } })
+  const subject = () => (screen.getByPlaceholderText('Email subject') as HTMLInputElement).value
+
+  it('goes once the server has the text; a reload reopens the same draft', async () => {
+    await renderAt('/compose')
+    type('readable words')
+    await waitFor(() => expect(stored()).toContain('readable words'), WAIT)
+    await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    await waitFor(() => expect(stored()).not.toContain('readable words'), WAIT)
+
+    cleanup()
+    await renderAt('/compose')
+    await waitFor(() => expect(subject()).toBe('Resumed subject'), WAIT)
+    expect(fetched).toEqual(['srv-1'])
+    type('edited')
+    await waitFor(() => expect(updated[updated.length - 1]).toMatchObject({ id: 'srv-1', req: { body: 'edited' } }), WAIT)
+    expect(created).toHaveLength(1)
+  }, 30000)
+
+  it('stays while the server cannot save', async () => {
+    saveFails = true
+    await renderAt('/compose')
+    type('readable words')
+    await screen.findByText(/could not be saved to the server/, {}, WAIT)
+    expect(loadDraft('email_draft_compose')?.body).toBe('readable words')
+  }, 20000)
+
+  it('a draft that is gone from the server starts empty', async () => {
+    await renderAt('/compose')
+    type('readable words')
+    await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    await waitFor(() => expect(stored()).not.toContain('readable words'), WAIT)
+    cleanup()
+    draftGone = true
+    await renderAt('/compose')
+    await waitFor(() => expect(fetched).toEqual(['srv-1']), WAIT)
+    type('new message')
+    await waitFor(() => expect(created).toHaveLength(2), WAIT)
+    expect(updated).toHaveLength(0)
+  }, 30000)
 })

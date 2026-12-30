@@ -16,6 +16,8 @@ export interface ComposeDraft {
   encryptionMode: EncryptionMode
   showCc: boolean
   savedAt: number
+  /** The server's copy, once there is one. With every field empty it stands for the whole draft. */
+  serverId?: string
 }
 
 /**

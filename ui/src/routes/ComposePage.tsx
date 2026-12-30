@@ -174,13 +174,25 @@ export default function ComposePage() {
     setModeSettled(true)
   }
 
+  // A draft the server holds in readable form is not also kept here: only its
+  // id is, and it is read from the server again.
+  const [savedDraftId] = useState(() => {
+    if (draftParam) return null
+    const local = loadDraft(draftKey)
+    return local?.serverId && !hasDraftContent(local) ? local.serverId : null
+  })
+  const resumeId = draftParam ?? savedDraftId
+
   // Resume a server draft: it takes the place of the local autosave.
   useEffect(() => {
-    if (!draftParam) return
+    if (!resumeId) return
     let cancelled = false
     emailAPI
-      .get(draftParam)
-      .then((res) => openServerDraft(res.data as Email, cmSigner))
+      .get(resumeId)
+      .then((res) => {
+        if (!res.data) throw new Error('no such draft')
+        return openServerDraft(res.data as Email, cmSigner)
+      })
       .then((fields) => {
         if (cancelled) return
         setTo(fields.to)
@@ -196,12 +208,19 @@ export default function ComposePage() {
         serverDraftReady.current = true
       })
       .catch(() => {
-        if (!cancelled) setServerDraftStatus('error')
+        if (cancelled) return
+        if (draftParam) return setServerDraftStatus('error')
+        // Sent or deleted elsewhere: start as if there had been none.
+        clearDraft(draftKey)
+        serverDraftId.current = null
+        serverDraftReady.current = true
+        setPrefilled(false)
+        setForwardFilled(false)
       })
     return () => {
       cancelled = true
     }
-  }, [draftParam]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [resumeId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // On mount: attempt to restore a previously saved draft.
   useEffect(() => {
@@ -209,7 +228,16 @@ export default function ComposePage() {
       hasInitializedDraft.current = true
       return
     }
+    if (savedDraftId) {
+      serverDraftId.current = savedDraftId
+      serverDraftReady.current = false
+      setPrefilled(true)
+      setForwardFilled(true)
+      hasInitializedDraft.current = true
+      return
+    }
     const draft = loadDraft(draftKey)
+    if (draft?.serverId) serverDraftId.current = draft.serverId
     if (draft && hasDraftContent(draft)) {
       setTo(draft.to)
       setCc(draft.cc)
@@ -311,10 +339,15 @@ export default function ComposePage() {
   }, [originalId, prefilled])
 
   // Somebody else signed in: save now, or the last words typed would be lost.
+  // The text the server holds in readable form, to see whether it is current.
+  const onServer = useRef<string | null>(null)
+  const written = JSON.stringify([to, cc, subject, body, encryptionMode])
+  const writtenNow = useRef(written)
+  writtenNow.current = written
   const saveNow = useRef(() => {})
   saveNow.current = () => {
-    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
-    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft)) {
+    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
+    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft) && onServer.current !== written) {
       saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
     }
   }
@@ -324,12 +357,7 @@ export default function ComposePage() {
   useEffect(() => {
     if (!hasInitializedDraft.current || forwardPending) return
 
-    const timer = setTimeout(() => {
-      const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
-      if (hasDraftContent(draft)) {
-        saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
-      }
-    }, 1500)
+    const timer = setTimeout(() => saveNow.current(), 1500)
 
     return () => clearTimeout(timer)
   }, [to, cc, subject, body, encryptionMode, showCc, draftKey, treatEncrypted, forwardPending])
@@ -362,6 +390,16 @@ export default function ComposePage() {
         }
         serverCopyPlain.current = req.encryption_mode === 'none' && (req.body !== '' || req.subject !== '')
         setServerDraftStatus('saved')
+        // Unless something was typed meanwhile, the readable copy here has done
+        // its work. Leave only the id, to reopen the draft after a reload.
+        if (encryptionMode === 'none' && writtenNow.current === written) {
+          onServer.current = written
+          clearDraft(draftKey)
+          if (!draftParam) {
+            const id = serverDraftId.current ?? undefined
+            saveDraft(draftKey, { to: '', cc: '', subject: '', body: '', encryptionMode, showCc: false, savedAt: Date.now(), serverId: id })
+          }
+        }
       } catch {
         setServerDraftStatus('error')
       }
