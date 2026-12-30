@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -931,33 +932,60 @@ func (s *Service) RestoreEmail(ctx context.Context, userNpub, emailID string) er
 	return nil
 }
 
-// purgeBatch bounds one DeleteForever call, so that emptying a large Trash
-// stays within a request's time. The caller repeats while Remaining is not 0.
-const purgeBatch = 50
+// purgeBatch and purgeTime bound one DeleteForever call, so that its answer
+// arrives in time. The caller repeats while Remaining is not 0.
+const (
+	purgeBatch = 50
+	purgeTime  = 10 * time.Second
+	// purgeOneTime is for one message, which is finished once begun.
+	purgeOneTime = time.Minute
+)
+
+// PurgeRequest says what to delete for good.
+type PurgeRequest struct {
+	EmailID string // one message; empty for all of Trash
+	// Before and Skip continue emptying Trash: the PurgeResult.Before of the
+	// first call, and the messages kept so far.
+	Before time.Time
+	Skip   []string
+	// Auths are Blossom delete authorizations signed by the user, one per file.
+	Auths []*nostr.Event
+}
 
 // PurgeResult says what DeleteForever did.
 type PurgeResult struct {
-	Deleted   int // messages gone for good
-	Kept      int // messages kept because a stored file could not be deleted
-	Remaining int // messages in Trash this call did not look at
+	Deleted   int      // messages gone for good
+	Kept      []string // messages kept because a stored file could not be deleted
+	Remaining int      // messages this call did not get to
+	// Before is when emptying began. Mail deleted later is not part of it.
+	Before time.Time
 	// NeedAuth names stored files only the user can delete. When it is not
 	// empty nothing was deleted: call again with an authorization for each.
 	NeedAuth []string
 }
 
-// DeleteForever removes messages in Trash for good: the one named, or all when
-// emailID is empty. Stored files go first and a message whose file cannot be
-// deleted is kept, or nobody would know the file is still there. auths are
-// Blossom delete authorizations signed by the user, one per file.
-func (s *Service) DeleteForever(ctx context.Context, userNpub, emailID string, auths []*nostr.Event) (*PurgeResult, error) {
-	messages, total, err := s.db.ListTrashFiles(ctx, userNpub, emailID, purgeBatch)
+// DeleteForever removes messages in Trash for good, one after the other: its
+// stored files, then the message. A message whose file cannot be deleted is
+// kept, or nobody would know the file is still there. If the caller goes away,
+// the message in progress is finished and the rest stay as they are.
+func (s *Service) DeleteForever(ctx context.Context, userNpub string, req PurgeRequest) (*PurgeResult, error) {
+	res := &PurgeResult{Before: req.Before}
+	if req.EmailID == "" && res.Before.IsZero() {
+		now, err := s.db.Now(ctx)
+		if err != nil {
+			return nil, err
+		}
+		res.Before = now
+	}
+	messages, total, err := s.db.ListTrashFiles(ctx, userNpub, storage.TrashQuery{
+		ID: req.EmailID, Before: res.Before, Skip: req.Skip, Limit: purgeBatch,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if emailID != "" && len(messages) == 0 {
+	if req.EmailID != "" && len(messages) == 0 {
 		return nil, ErrNotInTrash
 	}
-	res := &PurgeResult{}
 
 	signers := map[string]blossom.AuthSigner{}
 	for _, m := range messages {
@@ -968,12 +996,12 @@ func (s *Service) DeleteForever(ctx context.Context, userNpub, emailID string, a
 				}
 				continue
 			}
-			for _, ev := range auths {
+			for _, ev := range req.Auths {
 				if blossom.ValidateDeleteAuth(ev, userNpub, f.SHA256, time.Now()) == nil {
 					signers[f.SHA256] = blossom.NewPresignedDeleteAuth(ev, f.SHA256)
 				}
 			}
-			if signers[f.SHA256] == nil {
+			if signers[f.SHA256] == nil && !slices.Contains(res.NeedAuth, f.SHA256) {
 				res.NeedAuth = append(res.NeedAuth, f.SHA256)
 			}
 		}
@@ -982,22 +1010,33 @@ func (s *Service) DeleteForever(ctx context.Context, userNpub, emailID string, a
 		return res, nil
 	}
 
-	var ids []string
-	for _, m := range messages {
-		if err := s.deleteFiles(ctx, m.Files, signers); err != nil {
-			s.logger.Warn("Message kept in Trash: a stored file could not be deleted", zap.Error(err))
-			res.Kept++
-			continue
+	began := time.Now()
+	for i, m := range messages {
+		if i > 0 && (ctx.Err() != nil || time.Since(began) > purgeTime) {
+			res.Remaining = len(messages) - i
+			break
 		}
-		ids = append(ids, m.ID)
-	}
-	if len(ids) > 0 {
-		if res.Deleted, err = s.db.PurgeTrash(ctx, userNpub, ids); err != nil {
-			return nil, err
+		gone, err := s.purgeOne(ctx, userNpub, m.ID, signers)
+		switch {
+		case err != nil:
+			s.logger.Warn("Message kept in Trash: it could not be deleted with its files", zap.Error(err))
+			res.Kept = append(res.Kept, m.ID)
+		case gone:
+			res.Deleted++
+		case req.EmailID != "":
+			return nil, ErrNotInTrash
 		}
 	}
-	res.Remaining = total - len(messages)
+	res.Remaining += total - len(messages)
 	return res, nil
+}
+
+func (s *Service) purgeOne(ctx context.Context, userNpub, id string, signers map[string]blossom.AuthSigner) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeOneTime)
+	defer cancel()
+	return s.db.PurgeMessage(ctx, userNpub, id, func(files []storage.TrashedFile) error {
+		return s.deleteFiles(ctx, files, signers)
+	})
 }
 
 // deleteFiles deletes stored files. One that is already gone counts as deleted.
@@ -1217,6 +1256,12 @@ func (s *Service) GetAttachment(ctx context.Context, userNpub, emailID, attachme
 	email, err := s.db.GetEmail(ctx, emailID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get email: %w", err)
+	}
+	if email == nil {
+		// Files of a message in Trash open too.
+		if email, err = s.db.GetEmailIncludingDeleted(ctx, userNpub, emailID); err != nil {
+			return nil, fmt.Errorf("failed to get email: %w", err)
+		}
 	}
 	if email == nil {
 		return nil, fmt.Errorf("email not found")

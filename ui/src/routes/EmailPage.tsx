@@ -253,6 +253,7 @@ export default function EmailPage() {
         </button>
 
         {/* Mark read/unread */}
+        {email.status !== 'deleted' && (
         <button
           onClick={() => readMutation.mutate({ read: !email.read_at })}
           disabled={readMutation.isPending}
@@ -260,6 +261,7 @@ export default function EmailPage() {
         >
           {email.read_at ? 'Mark unread' : 'Mark read'}
         </button>
+        )}
 
         <div className="flex-1" />
 

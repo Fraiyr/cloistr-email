@@ -63,7 +63,7 @@ describe('ComposePage Discard', () => {
   it('hard-deletes the server draft and clears the local autosave slot', async () => {
     const draftKey = composeDraftKey({})
     saveDraft(draftKey, { to: 'resumed@cloistr.xyz', cc: '', subject: 'Resumed subject', body: 'Resumed body', encryptionMode: 'none', showCc: false, savedAt: Date.now() })
-    expect(localStorage.getItem(draftKey)).not.toBeNull()
+    expect(localStorage.getItem(`${draftKey}@me`)).not.toBeNull()
 
     await renderAt('/compose?draft=abc')
     await waitFor(() => expect((screen.getByPlaceholderText('Email subject') as HTMLInputElement).value).toBe('Resumed subject'))
@@ -74,6 +74,6 @@ describe('ComposePage Discard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Discard draft' }))
     await waitFor(() => expect(calls.deleteDraft).toEqual(['abc']))
-    expect(localStorage.getItem(draftKey)).toBeNull()
+    expect(localStorage.getItem(`${draftKey}@me`)).toBeNull()
   })
 })

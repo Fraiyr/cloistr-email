@@ -12,6 +12,7 @@ import { useNostrAuth } from '@cloistr/auth'
 import UndoToast from '../components/UndoToast'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { deleteForever, failureText } from '../lib/trash'
+import { signedInAccount } from '../lib/page-account'
 
 type Folder = 'inbox' | 'sent' | 'drafts' | 'trash' | 'archive' | 'starred'
 
@@ -132,6 +133,11 @@ export default function InboxPage() {
   // `ids` is captured explicitly from `selected` at the moment handleBulk
   // runs, rather than read from the `selected` state inside onSuccess — the
   // latter clears `selected` itself, so a closure over state could race it.
+  const isDraft = (id: string) => emails.find((e: Email) => e.id === id)?.folder?.toLowerCase() === 'drafts'
+  const [confirmBulkDrafts, setConfirmBulkDrafts] = useState(false)
+  // Said once per account: deleted mail used to be hidden, not removed.
+  const noticeKey = `email_trash_notice@${signedInAccount() ?? ''}`
+  const [trashNotice, setTrashNotice] = useState(() => localStorage.getItem(noticeKey) === null)
   const bulkMutation = useMutation({
     mutationFn: ({ ids, action, folderArg }: { ids: string[]; action: string; folderArg?: string }) =>
       emailAPI.bulk(ids, action, folderArg),
@@ -139,7 +145,10 @@ export default function InboxPage() {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
       setSelected(new Set())
       setShowBulkBar(false)
-      if (variables.action === 'delete') setUndoIds(variables.ids)
+      setConfirmBulkDrafts(false)
+      // Drafts are gone for good; there is nothing to bring back.
+      const back = variables.ids.filter((x) => !isDraft(x))
+      if (variables.action === 'delete' && back.length > 0) setUndoIds(back)
     },
   })
 
@@ -282,6 +291,22 @@ export default function InboxPage() {
         </div>
       </div>
 
+      {folder === 'trash' && trashNotice && emails.length > 0 && (
+        <div className="mx-4 mb-2 p-3 flex items-center gap-3 bg-cloistr-bg-elevated border border-cloistr-border rounded-lg text-sm">
+          <p className="flex-1">Messages you deleted earlier were kept. Empty Trash removes them for good.</p>
+          <button
+            type="button"
+            onClick={() => {
+              localStorage.setItem(noticeKey, '1')
+              setTrashNotice(false)
+            }}
+            className="min-h-[44px] px-3 border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover transition"
+          >
+            Got it
+          </button>
+        </div>
+      )}
+
       {/* Folder tabs — horizontally scrollable on mobile */}
       <div className="overflow-x-auto border-b">
         <div className="flex gap-0 min-w-max">
@@ -379,7 +404,7 @@ export default function InboxPage() {
             Star
           </button>
           <button
-            onClick={() => handleBulk('delete')}
+            onClick={() => (Array.from(selected).some(isDraft) ? setConfirmBulkDrafts(true) : handleBulk('delete'))}
             disabled={bulkMutation.isPending}
             className="min-h-[44px] px-3 py-1 text-sm text-cloistr-error border border-cloistr-error/30 rounded hover:bg-cloistr-error/5 transition"
           >
@@ -748,6 +773,20 @@ export default function InboxPage() {
         onCancel={() => {
           setConfirmEmptyTrash(false)
           emptyTrashMutation.reset()
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDrafts}
+        title="Delete drafts"
+        message="Drafts do not go to Trash: they are deleted for good. This cannot be undone."
+        confirmLabel="Delete"
+        confirming={bulkMutation.isPending}
+        error={failureText(bulkMutation.error)}
+        onConfirm={() => handleBulk('delete')}
+        onCancel={() => {
+          setConfirmBulkDrafts(false)
+          bulkMutation.reset()
         }}
       />
 

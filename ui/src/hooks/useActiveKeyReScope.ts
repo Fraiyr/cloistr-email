@@ -10,8 +10,8 @@
  * on initial mount and redundant re-auth when the key hasn't actually changed).
  */
 
+import { leaveAccount } from '../lib/page-account'
 import { useEffect, useRef } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
 import { useNostrAuth } from '@cloistr/auth'
 import type { SignerInterface } from '@cloistr/auth'
 import { withSignerRetry } from '@cloistr/ui'
@@ -72,6 +72,8 @@ async function reAuthForKey(signer: SignerInterface): Promise<string> {
   const token = result.access_token || result.token
   if (!token) throw new Error('no token in verify response')
 
+  // Unsent text belongs to the account the page still is.
+  leaveAccount()
   localStorage.setItem('access_token', token)
   localStorage.setItem('token_expiry', result.expires_at)
   localStorage.setItem('user_pubkey', pubkey)
@@ -82,7 +84,6 @@ async function reAuthForKey(signer: SignerInterface): Promise<string> {
 export function useActiveKeyReScope(): void {
   const { authState, signer } = useNostrAuth()
   const activePubkey = authState.activePubkey
-  const queryClient = useQueryClient()
 
   // Track the pubkey we last successfully scoped the backend to
   const scopedPubkeyRef = useRef<string | null>(null)
@@ -177,9 +178,10 @@ export function useActiveKeyReScope(): void {
           return
         }
 
-        // Key switch: discard all mail data so the new identity's mailbox loads
-        // immediately. No navigation — the user stays where they are.
-        void queryClient.invalidateQueries()
+        // Key switch: start over as the new account. A page belongs to one
+        // account (lib/page-account.ts); nothing of the old one, its mail or an
+        // unsent text, may stand on the new one's screen.
+        window.location.replace('/inbox')
       })
       .catch((err) => {
         console.error('[useActiveKeyReScope] re-auth failed for', targetPubkey, err)
@@ -191,5 +193,5 @@ export function useActiveKeyReScope(): void {
       .finally(() => {
         inFlightRef.current = false
       })
-  }, [activePubkey, signer, queryClient])
+  }, [activePubkey, signer])
 }

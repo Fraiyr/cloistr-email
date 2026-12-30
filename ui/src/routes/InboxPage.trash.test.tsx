@@ -56,8 +56,8 @@ vi.mock('../lib/api', async (orig) => {
         return { data: { emails: [], total: 0, page: 1, limit: 25 } }
       },
       restore: async (id: string) => { calls.restore.push(id); return { data: { status: 'restored' } } },
-      deleteForever: async (id: string) => { calls.deleteForever.push(id); return { data: { deleted: 1, kept: 0, remaining: 0 } } },
-      emptyTrash: async () => { calls.emptyTrash++; return { data: { deleted: 1, kept: 0, remaining: 0 } } },
+      deleteForever: async (id: string) => { calls.deleteForever.push(id); return { data: { deleted: 1, kept: [], remaining: 0, before: '' } } },
+      emptyTrash: async () => { calls.emptyTrash++; return { data: { deleted: 1, kept: [], remaining: 0, before: '' } } },
       deleteDraft: async (id: string) => { calls.deleteDraft.push(id); return { data: {} } },
       bulk: async (ids: string[], action: string) => { calls.bulk.push({ ids, action }); return { data: { status: 'ok' } } },
     },
@@ -65,6 +65,7 @@ vi.mock('../lib/api', async (orig) => {
 })
 
 beforeEach(() => {
+  localStorage.clear()
   calls.restore.length = 0
   calls.deleteForever.length = 0
   calls.emptyTrash = 0
@@ -147,5 +148,34 @@ describe('Bulk Delete (flat list, e.g. Starred)', () => {
     expect(toast.textContent).toMatch(/Moved to Trash/)
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(calls.restore).toEqual(['s1']))
+  })
+})
+
+describe('Trash, first opening', () => {
+  it('says once why older mail is there', async () => {
+    await renderInbox('/inbox?folder=trash')
+    await screen.findByText('Trashed one')
+    expect(screen.getByText(/Messages you deleted earlier were kept\. Empty Trash removes them for good\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
+    expect(screen.queryByText(/deleted earlier were kept/)).toBeNull()
+    cleanup()
+    await renderInbox('/inbox?folder=trash')
+    await screen.findByText('Trashed one')
+    expect(screen.queryByText(/deleted earlier were kept/)).toBeNull()
+  })
+})
+
+describe('Bulk Delete of drafts', () => {
+  it('asks first, and offers no Undo', async () => {
+    await renderInbox('/inbox?folder=drafts')
+    await screen.findByText('Draft one')
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(calls.bulk).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(calls.bulk).toEqual([{ ids: ['d1'], action: 'delete' }]))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 })

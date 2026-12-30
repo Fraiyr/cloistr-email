@@ -125,13 +125,13 @@ func TestDeleteForeverTakesTheStoredFilesToo(t *testing.T) {
 	}
 
 	live := message(false, "a")
-	if _, err := svc.DeleteForever(ctx, user, live, nil); err != ErrNotInTrash {
+	if _, err := svc.DeleteForever(ctx, user, PurgeRequest{EmailID: live}); err != ErrNotInTrash {
 		t.Fatalf("a message outside Trash: err %v, want ErrNotInTrash", err)
 	}
 
 	// Two files of the user's own and one of the service's.
 	m := message(true, "b", "c", "D")
-	res, err := svc.DeleteForever(ctx, user, m, nil)
+	res, err := svc.DeleteForever(ctx, user, PurgeRequest{EmailID: m})
 	if err != nil || !slices.Equal(res.NeedAuth, []string{hash("b"), hash("c")}) || res.Deleted != 0 {
 		t.Fatalf("without signatures: %+v, %v", res, err)
 	}
@@ -146,17 +146,17 @@ func TestDeleteForeverTakesTheStoredFilesToo(t *testing.T) {
 		"missing (null)":    nil,
 		"for another file ": deleteAuth(t, userKey, "delete", hash("e"), time.Minute),
 	} {
-		if res, err := svc.DeleteForever(ctx, user, m, []*nostr.Event{good[0], bad}); err != nil || !slices.Equal(res.NeedAuth, []string{hash("c")}) {
+		if res, err := svc.DeleteForever(ctx, user, PurgeRequest{EmailID: m, Auths: []*nostr.Event{good[0], bad}}); err != nil || !slices.Equal(res.NeedAuth, []string{hash("c")}) {
 			t.Errorf("a signature %s: %+v, %v", name, res, err)
 		}
 	}
 
 	blobs.broken = true
-	if res, err := svc.DeleteForever(ctx, user, m, good); err != nil || res.Kept != 1 || res.Deleted != 0 || !exists(m) {
+	if res, err := svc.DeleteForever(ctx, user, PurgeRequest{EmailID: m, Auths: good}); err != nil || len(res.Kept) != 1 || res.Deleted != 0 || !exists(m) {
 		t.Fatalf("file server down: %+v, %v; the message must stay", res, err)
 	}
 	blobs.broken = false
-	if res, err := svc.DeleteForever(ctx, user, m, good); err != nil || res.Deleted != 1 || exists(m) {
+	if res, err := svc.DeleteForever(ctx, user, PurgeRequest{EmailID: m, Auths: good}); err != nil || res.Deleted != 1 || exists(m) {
 		t.Fatalf("with signatures: %+v, %v", res, err)
 	}
 	if len(blobs.owner) != 1 || blobs.owner[hash("a")] == "" {
@@ -168,11 +168,11 @@ func TestDeleteForeverTakesTheStoredFilesToo(t *testing.T) {
 		message(true)
 	}
 	message(true, "F")
-	res, err = svc.DeleteForever(ctx, user, "", nil)
+	res, err = svc.DeleteForever(ctx, user, PurgeRequest{})
 	if err != nil || res.Deleted != purgeBatch || res.Remaining != 4 {
 		t.Fatalf("first batch: %+v, %v", res, err)
 	}
-	res, err = svc.DeleteForever(ctx, user, "", nil)
+	res, err = svc.DeleteForever(ctx, user, PurgeRequest{})
 	if err != nil || res.Deleted != 4 || res.Remaining != 0 {
 		t.Fatalf("second batch: %+v, %v", res, err)
 	}

@@ -858,7 +858,8 @@ func (h *EmailHandler) EmptyTrashV2(w http.ResponseWriter, r *http.Request) {
 
 // deleteForever serves both. The optional body {"delete_auths": [...]} carries
 // the user's signed permission for each stored file only they can delete; a
-// request that lacks one is answered 409 with those files' hashes.
+// request that lacks one is answered 409 with those files' hashes. To go on
+// emptying Trash, "before" and the "kept" ids (as "skip") are sent back.
 func (h *EmailHandler) deleteForever(w http.ResponseWriter, r *http.Request, id string) {
 	userNpub := getUserID(r.Context())
 	if userNpub == "" {
@@ -867,12 +868,16 @@ func (h *EmailHandler) deleteForever(w http.ResponseWriter, r *http.Request, id 
 	}
 	var body struct {
 		DeleteAuths []*nostr.Event `json:"delete_auths"`
+		Before      time.Time      `json:"before"`
+		Skip        []string       `json:"skip"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !stderrors.Is(err, io.EOF) {
 		errors.BadRequest("VALIDATION_FAILED", "invalid request body").WriteResponse(w)
 		return
 	}
-	res, err := h.emailSvc.DeleteForever(r.Context(), userNpub, id, body.DeleteAuths)
+	res, err := h.emailSvc.DeleteForever(r.Context(), userNpub, email.PurgeRequest{
+		EmailID: id, Before: body.Before, Skip: body.Skip, Auths: body.DeleteAuths,
+	})
 	switch {
 	case stderrors.Is(err, email.ErrNotInTrash):
 		errors.New("NOT_IN_TRASH", "This message is not in Trash.", http.StatusConflict).WriteResponse(w)
@@ -884,9 +889,12 @@ func (h *EmailHandler) deleteForever(w http.ResponseWriter, r *http.Request, id 
 			"code":    "FILES_NEED_SIGNATURE",
 			"message": "Your signer has to confirm deleting the stored files.",
 			"hashes":  res.NeedAuth,
+			"before":  res.Before,
 		})
 	default:
-		h.respondJSON(w, http.StatusOK, map[string]any{"deleted": res.Deleted, "kept": res.Kept, "remaining": res.Remaining})
+		h.respondJSON(w, http.StatusOK, map[string]any{
+			"deleted": res.Deleted, "kept": append([]string{}, res.Kept...), "remaining": res.Remaining, "before": res.Before,
+		})
 	}
 }
 

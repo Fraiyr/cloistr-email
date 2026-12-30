@@ -29,7 +29,7 @@ const deletable = (messages: ThreadMessage[]) => (messages.some(notDraft) ? mess
 /** The delete question: how much goes, and whose, as anybody can join a conversation. */
 function deleteQuestion(messages: ThreadMessage[]): string {
   const going = deletable(messages)
-  if (!going.some(notDraft)) return 'Delete this unfinished draft?'
+  if (!going.some(notDraft)) return 'Delete this unfinished draft? This cannot be undone.'
   const people = [...new Map(going.map((m) => [m.from.toLowerCase(), m.from])).values()]
   const shown = people.slice(0, 5).join(', ') + (people.length > 5 ? ` and ${people.length - 5} more` : '')
   const count = going.length === 1 ? '1 message' : `${going.length} messages`
@@ -108,7 +108,9 @@ export default function ConversationPage() {
     onSuccess: ({ data }) => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
       if (data.remaining > 0) queryClient.invalidateQueries({ queryKey: ['thread', threadId] })
-      setShowUndo(true)
+      // A draft does not go to Trash, so there is nothing to undo.
+      if (messages.some(notDraft)) setShowUndo(true)
+      else navigate('/inbox')
     },
   })
 

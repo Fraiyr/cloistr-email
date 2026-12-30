@@ -126,7 +126,6 @@ func TestDeletedThreadAppearsInTrash(t *testing.T) {
 	}
 	// They should share a thread_id.
 
-
 	// Soft-delete both via DeleteThread.
 	if _, err := db.DeleteThread(ctx, pubkey, *m1.ThreadID, []string{m1.ID, m2.ID}); err != nil {
 		t.Fatalf("DeleteThread: %v", err)
@@ -237,13 +236,12 @@ func TestRestoreEmailWrongMailbox404(t *testing.T) {
 }
 
 func purgeOne(db *PostgreSQL, mailbox, id string) (bool, error) {
-	n, err := db.PurgeTrash(context.Background(), mailbox, []string{id})
-	return n == 1, err
+	return db.PurgeMessage(context.Background(), mailbox, id, func([]TrashedFile) error { return nil })
 }
 
-// TestPurgeTrashOnlyFromTrash verifies that PurgeTrash
+// TestPurgeMessageOnlyFromTrash verifies that PurgeMessage
 // requires deleted_at IS NOT NULL (409 semantics via ok=false for live mail).
-func TestPurgeTrashOnlyFromTrash(t *testing.T) {
+func TestPurgeMessageOnlyFromTrash(t *testing.T) {
 	_, db := threadTestDB(t)
 	ctx := context.Background()
 
@@ -260,10 +258,10 @@ func TestPurgeTrashOnlyFromTrash(t *testing.T) {
 	// Try to permanently delete a live (non-Trash) email — should fail.
 	ok, err := purgeOne(db, pubkey, live.ID)
 	if err != nil {
-		t.Fatalf("PurgeTrash: %v", err)
+		t.Fatalf("PurgeMessage: %v", err)
 	}
 	if ok {
-		t.Error("PurgeTrash succeeded on a live email (must require Trash)")
+		t.Error("PurgeMessage succeeded on a live email (must require Trash)")
 	}
 
 	// Now move to Trash and try again.
@@ -272,10 +270,10 @@ func TestPurgeTrashOnlyFromTrash(t *testing.T) {
 	}
 	ok, err = purgeOne(db, pubkey, live.ID)
 	if err != nil {
-		t.Fatalf("PurgeTrash: %v", err)
+		t.Fatalf("PurgeMessage: %v", err)
 	}
 	if !ok {
-		t.Error("PurgeTrash returned false for a Trash email")
+		t.Error("PurgeMessage returned false for a Trash email")
 	}
 
 	// Row should be gone.
@@ -284,13 +282,13 @@ func TestPurgeTrashOnlyFromTrash(t *testing.T) {
 		t.Fatalf("GetEmailIncludingDeleted: %v", err)
 	}
 	if got != nil {
-		t.Error("email still exists after PurgeTrash")
+		t.Error("email still exists after PurgeMessage")
 	}
 }
 
-// TestPurgeTrashMailboxScoped verifies that another mailbox cannot
+// TestPurgeMessageMailboxScoped verifies that another mailbox cannot
 // permanently delete a message.
-func TestPurgeTrashMailboxScoped(t *testing.T) {
+func TestPurgeMessageMailboxScoped(t *testing.T) {
 	_, db := threadTestDB(t)
 	ctx := context.Background()
 
@@ -312,10 +310,10 @@ func TestPurgeTrashMailboxScoped(t *testing.T) {
 
 	ok, err := purgeOne(db, other, e.ID)
 	if err != nil {
-		t.Fatalf("PurgeTrash: %v", err)
+		t.Fatalf("PurgeMessage: %v", err)
 	}
 	if ok {
-		t.Error("PurgeTrash succeeded for wrong mailbox")
+		t.Error("PurgeMessage succeeded for wrong mailbox")
 	}
 
 	// Row still exists in owner's Trash.
@@ -328,7 +326,7 @@ func TestPurgeTrashMailboxScoped(t *testing.T) {
 	}
 }
 
-// TestEmptyTrashOnlyCallerMailbox verifies PurgeTrash only removes the caller's
+// TestEmptyTrashOnlyCallerMailbox verifies PurgeMessage only removes the caller's
 // deleted messages and not another mailbox's.
 func TestEmptyTrashOnlyCallerMailbox(t *testing.T) {
 	_, db := threadTestDB(t)
@@ -356,8 +354,16 @@ func TestEmptyTrashOnlyCallerMailbox(t *testing.T) {
 	}
 
 	// Empty Alice's Trash.
-	if n, err := db.PurgeTrash(ctx, alice, []string{a1.ID, a2.ID, b1.ID}); err != nil || n != 2 {
-		t.Fatalf("PurgeTrash: %d removed, err %v; want 2", n, err)
+	n := 0
+	for _, id := range []string{a1.ID, a2.ID, b1.ID} {
+		if gone, err := purgeOne(db, alice, id); err != nil {
+			t.Fatalf("PurgeMessage: %v", err)
+		} else if gone {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d removed, want 2", n)
 	}
 
 	// Alice's emails should be gone.

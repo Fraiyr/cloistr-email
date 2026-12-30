@@ -288,8 +288,9 @@ describe('the conversation itself', () => {
     const draft = msg({ from: ME, to: ['bob@example.org'], direction: 'draft' })
     await show([draft])
     press('Delete')
-    expect(ask).toHaveBeenCalledWith('Delete this unfinished draft?')
+    expect(ask).toHaveBeenCalledWith('Delete this unfinished draft? This cannot be undone.')
     await waitFor(() => expect(state.deleted).toEqual([[draft.id]]))
+    await screen.findByText('the inbox')
     ask.mockRestore()
   })
 

@@ -13,27 +13,34 @@ const AUTH_TTL_SECONDS = 600
  * then throws, with a text for the user.
  */
 export async function deleteForever(id: string | null, signer: ClientModeSigner | null): Promise<void> {
-  let auths: SignedNostrEvent[] = []
+  let delete_auths: SignedNostrEvent[] = []
+  let before: string | undefined
+  const kept: string[] = []
   for (;;) {
     try {
-      const { data } = await (id ? emailAPI.deleteForever(id, auths) : emailAPI.emptyTrash(auths))
-      // The server empties Trash in batches; stop when one achieves nothing.
-      if (data.remaining > 0 && data.deleted > 0) {
-        auths = []
+      const request = { delete_auths, before, skip: kept }
+      const { data } = await (id ? emailAPI.deleteForever(id, request) : emailAPI.emptyTrash(request))
+      kept.push(...data.kept)
+      // The server empties Trash in batches. Each one removes or keeps some,
+      // so this ends; mail deleted after `before` is not part of it.
+      if (data.remaining > 0 && (data.deleted > 0 || data.kept.length > 0)) {
+        delete_auths = []
+        before = data.before
         continue
       }
-      if (data.kept > 0) {
-        const what = data.kept === 1 ? '1 message is' : `${data.kept} messages are`
+      if (kept.length > 0) {
+        const what = kept.length === 1 ? '1 message is' : `${kept.length} messages are`
         throw new Error(`${what} still in Trash, because the stored files could not be deleted. Please try again later.`)
       }
       return
     } catch (err) {
-      const hashes = isAxiosError(err) && err.response?.data?.code === 'FILES_NEED_SIGNATURE' ? (err.response.data.hashes as string[]) : null
-      if (!hashes || auths.length > 0) throw err
+      const answer = isAxiosError(err) ? (err.response?.data as { code?: string; hashes?: string[]; before?: string } | undefined) : undefined
+      if (answer?.code !== 'FILES_NEED_SIGNATURE' || !answer.hashes || delete_auths.length > 0) throw err
       if (!signer) throw new Error('Connect your signer first: only you can delete the files that belong to these messages.')
       const signed: SignedNostrEvent[] = []
-      for (const hash of hashes) signed.push(await signer.signEvent(deleteAuth(hash)))
-      auths = signed
+      for (const hash of answer.hashes) signed.push(await signer.signEvent(deleteAuth(hash)))
+      delete_auths = signed
+      if (!id) before ??= answer.before
     }
   }
 }
