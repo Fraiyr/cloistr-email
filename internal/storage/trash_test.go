@@ -125,9 +125,7 @@ func TestDeletedThreadAppearsInTrash(t *testing.T) {
 		t.Fatalf("create m2: %v", err)
 	}
 	// They should share a thread_id.
-	if *m1.ThreadID == m1.ID || *m2.ThreadID == m2.ID {
-		// If threading didn't work, verify they differ but skip thread check.
-	}
+
 
 	// Soft-delete both via DeleteThread.
 	if _, err := db.DeleteThread(ctx, pubkey, *m1.ThreadID, []string{m1.ID, m2.ID}); err != nil {

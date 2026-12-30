@@ -9,6 +9,9 @@ import { ENCRYPTED_SUBJECT_PLACEHOLDER, cachedProtectedSubject } from '../lib/pr
 import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
 import { useNostrAuth } from '@cloistr/auth'
+import UndoToast from '../components/UndoToast'
+import ConfirmDialog from '../components/ConfirmDialog'
+import { deleteForever, failureText } from '../lib/trash'
 
 type Folder = 'inbox' | 'sent' | 'drafts' | 'trash' | 'archive' | 'starred'
 
@@ -27,6 +30,11 @@ export default function InboxPage() {
   // Multi-select state
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showBulkBar, setShowBulkBar] = useState(false)
+  // Trash (R6)
+  const [undoIds, setUndoIds] = useState<string[] | null>(null)
+  const [confirmForeverId, setConfirmForeverId] = useState<string | null>(null)
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false)
+  const [confirmDraftId, setConfirmDraftId] = useState<string | null>(null)
 
   // Build API params from folder + search operators
   const buildParams = useCallback(() => {
@@ -121,13 +129,56 @@ export default function InboxPage() {
   const totalPages = Math.ceil(total / 25)
 
   // Mutations
+  // `ids` is captured explicitly from `selected` at the moment handleBulk
+  // runs, rather than read from the `selected` state inside onSuccess — the
+  // latter clears `selected` itself, so a closure over state could race it.
   const bulkMutation = useMutation({
-    mutationFn: ({ action, folderArg }: { action: string; folderArg?: string }) =>
-      emailAPI.bulk(Array.from(selected), action, folderArg),
-    onSuccess: () => {
+    mutationFn: ({ ids, action, folderArg }: { ids: string[]; action: string; folderArg?: string }) =>
+      emailAPI.bulk(ids, action, folderArg),
+    onSuccess: (_res, variables) => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
       setSelected(new Set())
       setShowBulkBar(false)
+      if (variables.action === 'delete') setUndoIds(variables.ids)
+    },
+  })
+
+  // Trash (R6): restore, delete forever, empty Trash, hard-delete a draft.
+  const restoreMutation = useMutation({
+    mutationFn: (id: string) => emailAPI.restore(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['emails'] }),
+  })
+
+  const undoMutation = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => emailAPI.restore(id))),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      setUndoIds(null)
+      setSelected(new Set())
+      setShowBulkBar(false)
+    },
+  })
+
+  const deleteForeverMutation = useMutation({
+    mutationFn: (id: string) => deleteForever(id, cmSigner),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      setConfirmForeverId(null)
+    },
+  })
+
+  const emptyTrashMutation = useMutation({
+    mutationFn: () => deleteForever(null, cmSigner),
+    onSuccess: () => setConfirmEmptyTrash(false),
+    // Also after a failure: part of it may be gone.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['emails'] }),
+  })
+
+  const deleteDraftMutation = useMutation({
+    mutationFn: (id: string) => emailAPI.deleteDraft(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      setConfirmDraftId(null)
     },
   })
 
@@ -205,7 +256,7 @@ export default function InboxPage() {
   }
 
   const handleBulk = (action: string, folderArg?: string) => {
-    bulkMutation.mutate({ action, folderArg })
+    bulkMutation.mutate({ ids: Array.from(selected), action, folderArg })
   }
 
   return (
@@ -213,12 +264,22 @@ export default function InboxPage() {
       {/* Page header */}
       <div className="flex justify-between items-center px-4 pt-4 pb-2 gap-2 flex-wrap">
         <h1 className="text-xl font-bold capitalize">{folder === 'starred' ? 'Starred' : folder}</h1>
-        <Link
-          to="/compose"
-          className="min-h-[44px] min-w-[44px] flex items-center px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover transition text-sm font-medium"
-        >
-          Compose
-        </Link>
+        <div className="flex items-center gap-2">
+          {folder === 'trash' && emails.length > 0 && (
+            <button
+              onClick={() => setConfirmEmptyTrash(true)}
+              className="min-h-[44px] px-4 py-2 text-sm text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 transition"
+            >
+              Empty Trash
+            </button>
+          )}
+          <Link
+            to="/compose"
+            className="min-h-[44px] min-w-[44px] flex items-center px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover transition text-sm font-medium"
+          >
+            Compose
+          </Link>
+        </div>
       </div>
 
       {/* Folder tabs — horizontally scrollable on mobile */}
@@ -293,6 +354,16 @@ export default function InboxPage() {
           >
             Mark unread
           </button>
+          {folder === 'trash' ? (
+            <button
+              onClick={() => undoMutation.mutate(Array.from(selected))}
+              disabled={undoMutation.isPending}
+              className="min-h-[44px] px-3 py-1 text-sm border border-cloistr-border rounded hover:bg-cloistr-bg-hover transition"
+            >
+              Restore
+            </button>
+          ) : (
+            <>
           <button
             onClick={() => handleBulk('archive')}
             disabled={bulkMutation.isPending}
@@ -314,6 +385,8 @@ export default function InboxPage() {
           >
             Delete
           </button>
+            </>
+          )}
           <button
             onClick={() => { setSelected(new Set()); setShowBulkBar(false) }}
             className="min-h-[44px] ml-auto px-3 py-1 text-sm text-cloistr-text-muted hover:text-cloistr-text"
@@ -491,6 +564,7 @@ export default function InboxPage() {
                 </button>
 
                 {/* Star button — 44px touch target */}
+                {folder !== 'trash' && (
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
@@ -503,6 +577,7 @@ export default function InboxPage() {
                     ★
                   </span>
                 </button>
+                )}
 
                 {/* Clickable email row */}
                 <Link
@@ -548,21 +623,62 @@ export default function InboxPage() {
 
                 {/* Quick actions: mark read/unread (desktop hover + always visible) */}
                 <div className="flex-shrink-0 flex items-center gap-1">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      markReadMutation.mutate({ id: email.id, read: !email.read_at })
-                    }}
-                    aria-label={email.read_at ? 'Mark unread' : 'Mark read'}
-                    title={email.read_at ? 'Mark unread' : 'Mark read'}
-                    className="min-w-[44px] min-h-[44px] flex items-center justify-center text-cloistr-text-muted hover:text-cloistr-text"
-                  >
-                    {email.read_at ? (
-                      <span className="text-xs leading-none">●</span>
-                    ) : (
-                      <span className="w-2 h-2 rounded-full bg-cloistr-primary inline-block"></span>
-                    )}
-                  </button>
+                  {folder === 'trash' ? (
+                    <>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          restoreMutation.mutate(email.id)
+                        }}
+                        disabled={restoreMutation.isPending}
+                        aria-label="Restore"
+                        title="Restore"
+                        className="min-w-[44px] min-h-[44px] px-2 flex items-center justify-center text-sm text-cloistr-text-muted hover:text-cloistr-text disabled:opacity-50"
+                      >
+                        Restore
+                      </button>
+                      {/* On a phone it would leave no room for the sender; it is on the message page. */}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setConfirmForeverId(email.id)
+                        }}
+                        aria-label="Delete forever"
+                        title="Delete forever"
+                        className="min-w-[44px] min-h-[44px] px-2 hidden sm:flex items-center justify-center text-sm text-cloistr-error hover:text-cloistr-error"
+                      >
+                        Delete forever
+                      </button>
+                    </>
+                  ) : folder === 'drafts' ? (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setConfirmDraftId(email.id)
+                      }}
+                      aria-label="Delete draft"
+                      title="Delete draft"
+                      className="min-w-[44px] min-h-[44px] px-2 flex items-center justify-center text-sm text-cloistr-error hover:text-cloistr-error"
+                    >
+                      Delete
+                    </button>
+                  ) : (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        markReadMutation.mutate({ id: email.id, read: !email.read_at })
+                      }}
+                      aria-label={email.read_at ? 'Mark unread' : 'Mark read'}
+                      title={email.read_at ? 'Mark unread' : 'Mark read'}
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center text-cloistr-text-muted hover:text-cloistr-text"
+                    >
+                      {email.read_at ? (
+                        <span className="text-xs leading-none">●</span>
+                      ) : (
+                        <span className="w-2 h-2 rounded-full bg-cloistr-primary inline-block"></span>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
             )
@@ -592,6 +708,62 @@ export default function InboxPage() {
           </button>
         </div>
       )}
+
+      {(bulkMutation.isError || restoreMutation.isError || undoMutation.isError) && (
+        <div role="alert" className="m-4 p-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
+          That did not work for every message. Please try again.
+        </div>
+      )}
+
+      {undoIds && (
+        <UndoToast
+          message="Moved to Trash"
+          onUndo={() => undoMutation.mutate(undoIds)}
+          onDismiss={() => setUndoIds(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmForeverId !== null}
+        title="Delete forever"
+        message="This message will be permanently deleted. This cannot be undone."
+        confirmLabel="Delete forever"
+        confirming={deleteForeverMutation.isPending}
+        error={failureText(deleteForeverMutation.error)}
+        onConfirm={() => confirmForeverId && deleteForeverMutation.mutate(confirmForeverId)}
+        onCancel={() => {
+          setConfirmForeverId(null)
+          deleteForeverMutation.reset()
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmEmptyTrash}
+        title="Empty Trash"
+        message="Every message in Trash will be permanently deleted. This cannot be undone."
+        confirmLabel="Empty Trash"
+        confirming={emptyTrashMutation.isPending}
+        error={failureText(emptyTrashMutation.error)}
+        onConfirm={() => emptyTrashMutation.mutate()}
+        onCancel={() => {
+          setConfirmEmptyTrash(false)
+          emptyTrashMutation.reset()
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDraftId !== null}
+        title="Delete draft"
+        message="This draft will be permanently deleted. This cannot be undone."
+        confirmLabel="Delete"
+        confirming={deleteDraftMutation.isPending}
+        error={failureText(deleteDraftMutation.error)}
+        onConfirm={() => confirmDraftId && deleteDraftMutation.mutate(confirmDraftId)}
+        onCancel={() => {
+          setConfirmDraftId(null)
+          deleteDraftMutation.reset()
+        }}
+      />
     </div>
   )
 }

@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { emailAPI, threadAPI, type Email } from '../lib/api'
+import UndoToast from '../components/UndoToast'
+import ConfirmDialog from '../components/ConfirmDialog'
+import { deleteForever, failureText } from '../lib/trash'
 import { SenderCheckBadge } from '../lib/sender-check'
 import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
@@ -27,6 +30,8 @@ export default function EmailPage() {
   const [showHtml, setShowHtml] = useState(false)
   const [labelInput, setLabelInput] = useState('')
   const [showLabelInput, setShowLabelInput] = useState(false)
+  const [showUndo, setShowUndo] = useState(false)
+  const [confirmForever, setConfirmForever] = useState(false)
 
   const hasExtension = hasNostrExtension()
   const { signer: sessionSigner } = useNostrAuth()
@@ -39,12 +44,34 @@ export default function EmailPage() {
     queryFn: () => (id ? emailAPI.get(id) : Promise.reject('No ID')),
   })
 
-  // Delete mutation
+  // Delete mutation — moves to Trash at once; the Undo toast (not this
+  // mutation's success handler) decides whether the user leaves the page.
   const deleteMutation = useMutation({
     mutationFn: () => (id ? emailAPI.delete(id) : Promise.reject('No ID')),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
-      navigate('/inbox')
+      setShowUndo(true)
+    },
+  })
+
+  // Restore mutation — both the Undo toast after Delete and the Trash
+  // message page's own "Restore" button use this.
+  const restoreMutation = useMutation({
+    mutationFn: () => (id ? emailAPI.restore(id) : Promise.reject('No ID')),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      queryClient.invalidateQueries({ queryKey: ['email', id] })
+      setShowUndo(false)
+    },
+  })
+
+  // Delete forever — only reachable from the confirmation dialog.
+  const deleteForeverMutation = useMutation({
+    mutationFn: () => (id ? deleteForever(id, cmSigner) : Promise.reject('No ID')),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      setConfirmForever(false)
+      navigate('/inbox?folder=trash')
     },
   })
 
@@ -162,9 +189,7 @@ export default function EmailPage() {
   }
 
   const handleDelete = () => {
-    if (confirm('Are you sure you want to delete this email?')) {
-      deleteMutation.mutate()
-    }
+    deleteMutation.mutate()
   }
 
   const handleAddLabel = (e: React.FormEvent) => {
@@ -455,23 +480,75 @@ export default function EmailPage() {
             >
               Forward
             </button>
-            <button
-              onClick={() => archiveMutation.mutate()}
-              disabled={archiveMutation.isPending}
-              className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover disabled:opacity-50 transition text-sm"
-            >
-              {archiveMutation.isPending ? 'Archiving…' : 'Archive'}
-            </button>
-            <button
-              onClick={handleDelete}
-              disabled={deleteMutation.isPending}
-              className="min-h-[44px] px-4 py-2 text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 disabled:opacity-50 transition text-sm"
-            >
-              {deleteMutation.isPending ? 'Deleting…' : 'Delete'}
-            </button>
+            {email.status === 'deleted' ? (
+              <>
+                <button
+                  onClick={() => restoreMutation.mutate()}
+                  disabled={restoreMutation.isPending}
+                  className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover disabled:opacity-50 transition text-sm"
+                >
+                  {restoreMutation.isPending ? 'Restoring…' : 'Restore'}
+                </button>
+                <button
+                  onClick={() => setConfirmForever(true)}
+                  disabled={deleteForeverMutation.isPending}
+                  className="min-h-[44px] px-4 py-2 text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 disabled:opacity-50 transition text-sm"
+                >
+                  {deleteForeverMutation.isPending ? 'Deleting…' : 'Delete forever'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => archiveMutation.mutate()}
+                  disabled={archiveMutation.isPending}
+                  className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover disabled:opacity-50 transition text-sm"
+                >
+                  {archiveMutation.isPending ? 'Archiving…' : 'Archive'}
+                </button>
+                <button
+                  onClick={handleDelete}
+                  disabled={deleteMutation.isPending}
+                  className="min-h-[44px] px-4 py-2 text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 disabled:opacity-50 transition text-sm"
+                >
+                  {deleteMutation.isPending ? 'Deleting…' : 'Delete'}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
+
+      {(deleteMutation.isError || restoreMutation.isError) && (
+        <div role="alert" className="mt-4 p-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
+          Could not {restoreMutation.isError ? 'restore' : 'delete'} the message. Please try again.
+        </div>
+      )}
+
+      {showUndo && (
+        <UndoToast
+          message="Moved to Trash"
+          onUndo={() => restoreMutation.mutate()}
+          onDismiss={() => {
+            setShowUndo(false)
+            navigate('/inbox')
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmForever}
+        title="Delete forever"
+        message="This message will be permanently deleted. This cannot be undone."
+        confirmLabel="Delete forever"
+        confirming={deleteForeverMutation.isPending}
+        error={failureText(deleteForeverMutation.error)}
+        onConfirm={() => deleteForeverMutation.mutate()}
+        onCancel={() => {
+          setConfirmForever(false)
+          deleteForeverMutation.reset()
+        }}
+      />
     </div>
   )
 }

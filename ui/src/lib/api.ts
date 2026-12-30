@@ -150,6 +150,10 @@ export interface Email {
   // Conversations (R24-R29)
   thread_id?: string
   sender_check?: string
+  // Trash (R6). "deleted" on a message currently in Trash; deleted_at is its
+  // move-to-Trash timestamp. Absent (undefined) for live mail.
+  status?: string
+  deleted_at?: string
 }
 
 // ============================================================================
@@ -360,6 +364,13 @@ export interface SaveDraftResponse {
   updated_at: string
 }
 
+/** Answer to deleting for good: messages gone, kept (a file could not be deleted), and not looked at yet. */
+export interface PurgeResponse {
+  deleted: number
+  kept: number
+  remaining: number
+}
+
 export const emailAPI = {
   list: (params?: EmailListParams) => apiV2.get<EmailListResponse>('/email', { params }),
 
@@ -382,6 +393,21 @@ export const emailAPI = {
   updateDraft: (id: string, data: SaveDraftRequest) => apiV2.put<SaveDraftResponse>(`/email/drafts/${id}`, data),
 
   delete: (id: string) => apiV2.delete(`/email/${id}`),
+
+  // Trash (R6). ids are URL-encoded as threadAPI already does, so a hostile
+  // id can never be read as an extra path segment.
+  restore: (id: string) => apiV2.post(`/email/${encodeURIComponent(id)}/restore`, {}),
+
+  // Use lib/trash.ts, which handles files that need the user's signature.
+  deleteForever: (id: string, delete_auths: SignedNostrEvent[] = []) =>
+    apiV2.delete<PurgeResponse>(`/email/${encodeURIComponent(id)}/forever`, { data: { delete_auths } }),
+
+  emptyTrash: (delete_auths: SignedNostrEvent[] = []) => apiV2.delete<PurgeResponse>('/email/trash', { data: { delete_auths } }),
+
+  // Hard-deletes a draft (DELETE /api/v2/email/drafts/{id}). Distinct from
+  // `delete`, which moves a live message to Trash — a draft has no Trash
+  // state, so this is the only way to remove one.
+  deleteDraft: (id: string) => apiV2.delete(`/email/drafts/${encodeURIComponent(id)}`),
 
   archive: (id: string) => apiV2.patch(`/email/${id}/archive`, {}),
 

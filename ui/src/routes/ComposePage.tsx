@@ -27,6 +27,8 @@ import { fetchAttachment, openedMessage, openMessage } from '../lib/open-message
 import { useNostrAuth } from '@cloistr/auth'
 import { cachedProtectedSubject } from '../lib/protected-headers'
 import { composeDraftKey, saveDraft, loadDraft, clearDraft, hasDraftContent } from '../lib/draft-autosave'
+import ConfirmDialog from '../components/ConfirmDialog'
+import { failureText } from '../lib/trash'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -481,9 +483,10 @@ export default function ComposePage() {
     onSuccess: (response) => {
       if (response.data.status === 'sent') {
         clearDraft(draftKey)
-        // The draft is now a sent message; drop the server copy.
+        // The draft is now a sent message; hard-delete the server draft copy
+        // (DELETE /email/drafts/{id}) rather than moving it to Trash.
         if (serverDraftId.current) {
-          emailAPI.delete(serverDraftId.current).catch(() => {})
+          emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
           serverDraftId.current = null
         }
         navigate('/inbox')
@@ -507,6 +510,18 @@ export default function ComposePage() {
     // error state, and an awaited rejection here went unhandled.
     sendMutation.mutate()
   }
+
+  // Discard: hard-deletes the server draft and the local autosave, then
+  // leaves compose. Only shown when resuming an existing server draft
+  // (?draft=<id>) — a fresh, never-saved compose has nothing to discard.
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const discardMutation = useMutation({
+    mutationFn: () => (draftParam ? emailAPI.deleteDraft(draftParam) : Promise.reject('No draft id')),
+    onSuccess: () => {
+      clearDraft(draftKey)
+      navigate('/inbox')
+    },
+  })
 
   const canEncrypt = recipientPubkey !== null
 
@@ -890,6 +905,16 @@ export default function ComposePage() {
           >
             Cancel
           </button>
+          {draftParam && (
+            <button
+              type="button"
+              onClick={() => setConfirmDiscard(true)}
+              disabled={discardMutation.isPending}
+              className="min-h-[44px] px-6 py-2 text-cloistr-error border border-cloistr-error/30 rounded-lg hover:bg-cloistr-error/5 disabled:opacity-50 transition"
+            >
+              {discardMutation.isPending ? 'Discarding…' : 'Discard'}
+            </button>
+          )}
 
           {encryptionMode !== 'none' && (
             <span className="ml-auto text-sm text-cloistr-text-muted">
@@ -898,6 +923,20 @@ export default function ComposePage() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDiscard}
+        title="Discard draft"
+        message="This draft will be deleted for good. This cannot be undone."
+        confirmLabel="Discard draft"
+        confirming={discardMutation.isPending}
+        error={failureText(discardMutation.error)}
+        onConfirm={() => discardMutation.mutate()}
+        onCancel={() => {
+          setConfirmDiscard(false)
+          discardMutation.reset()
+        }}
+      />
     </div>
   )
 }
