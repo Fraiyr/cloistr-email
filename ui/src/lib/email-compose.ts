@@ -76,7 +76,10 @@ export function buildReferencesChain(parentReferences: string | undefined, paren
     .filter(Boolean)
     .map(normalizeMessageId)
   const parent = parentMessageId ? [normalizeMessageId(parentMessageId)] : []
-  return [...existing, ...parent]
+  const chain = [...existing, ...parent]
+  // As the server uses them: both ends place the reply, and a received header
+  // can hold thousands that must not be copied into every answer.
+  return chain.length > 200 ? [...chain.slice(0, 100), ...chain.slice(-100)] : chain
 }
 
 /** The address alone, lower-case, from `"Name" <a@b>` or `a@b`. */
