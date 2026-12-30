@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +16,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
@@ -55,10 +55,7 @@ func (m *mockBlossomStore) handler() http.Handler {
 }
 
 func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e attachment test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 
@@ -67,6 +64,9 @@ func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 		t.Fatalf("connect db: %v", err)
 	}
 	defer func() { _ = db.Close() }()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	sk := nostr.GeneratePrivateKey()
 	pub, err := nostr.GetPublicKey(sk)

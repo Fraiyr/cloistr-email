@@ -4,14 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/configs"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -24,40 +22,12 @@ import (
 // URL also get the right schema without further configuration.
 func threadTestDB(t *testing.T) (dbURL string, pg *PostgreSQL) {
 	t.Helper()
-	adminURL := os.Getenv("TEST_PG_ADMIN_URL")
-	if adminURL == "" {
-		t.Skip("set TEST_PG_ADMIN_URL to run threading tests against a real Postgres")
-	}
-	admin, err := sql.Open("postgres", adminURL)
-	if err != nil {
-		t.Fatalf("open admin: %v", err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	name := fmt.Sprintf("thr_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
-		t.Fatalf("create db: %v", err)
-	}
-	// Set the database-level default so every new connection inherits it.
-	if _, err := admin.Exec(`ALTER DATABASE ` + name + ` SET search_path = email, public`); err != nil {
-		t.Fatalf("set search_path on db: %v", err)
-	}
-
-	u, err := url.Parse(adminURL)
-	if err != nil {
-		t.Fatalf("parse admin url: %v", err)
-	}
-	u.Path = "/" + name
-	dbURL = u.String()
-
+	dbURL = testdb.Fresh(t)
 	rawDB, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = rawDB.Close()
-		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
-	})
+	t.Cleanup(func() { _ = rawDB.Close() })
 
 	m, err := NewMigrator(rawDB, configs.SQL, zap.NewNop())
 	if err != nil {
