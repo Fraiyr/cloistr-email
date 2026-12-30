@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -174,5 +176,23 @@ func TestSearchSkipsCiphertext(t *testing.T) {
 	}
 	if total != 1 || len(mails) != 1 || mails[0].ID != plain.ID {
 		t.Errorf("messages found: %d, want only the plain one", total)
+	}
+}
+
+// A header can carry thousands of ids; only both ends are looked up.
+func TestOnlyBothEndsOfALongReferenceListAreUsed(t *testing.T) {
+	ids := make([]string, 5000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("<%d@refs.test>", i)
+	}
+	refs, parent := strings.Join(ids, " "), "<parent@refs.test>"
+	got := collectRefIDsNorm(&parent, &refs)
+	if len(got) != 201 {
+		t.Fatalf("%d ids used, want 201", len(got))
+	}
+	for i, want := range map[int]string{0: "parent@refs.test", 1: "0@refs.test", 100: "99@refs.test", 101: "4900@refs.test", 200: "4999@refs.test"} {
+		if got[i] != want {
+			t.Errorf("id %d is %s, want %s", i, got[i], want)
+		}
 	}
 }

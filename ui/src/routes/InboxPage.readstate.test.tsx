@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 /**
- * Read state from the Inbox list:
+ * Read state from the Inbox list (now a list of conversations — R24):
  * - the dot on a row says what clicking it does: an unread row marks read,
  *   a read row marks unread (it used to send the opposite);
  * - "Show subjects" reads protected subjects without marking mail read.
+ * Each fixture here is a single-message conversation (thread_id === id),
+ * same as a message no one has replied to yet.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -29,25 +31,28 @@ vi.mock('../lib/protected-headers', async (orig) => ({
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   const { ENCRYPTED_SUBJECT_PLACEHOLDER } = await import('../lib/protected-headers')
-  const base = { from: 'a@example.org', to: ['me@cloistr.xyz'], body: '', folder: 'INBOX', created_at: '2026-12-29T10:00:00Z' }
+  const base = { from: 'a@example.org', folder: 'INBOX', created_at: '2026-12-29T10:00:00Z', message_count: 1, participants: ['a@example.org'] }
   return {
     ...real,
     emailAPI: {
       ...real.emailAPI,
+      get: async (id: string) => { calls.get.push(id); return { data: { id } } },
+      peek: async (id: string) => { calls.peek.push(id); return { data: { id } } },
+    },
+    threadAPI: {
+      ...real.threadAPI,
       list: async () => ({
         data: {
-          emails: [
-            { ...base, id: 'unread1', subject: 'unread one', is_encrypted: false },
-            { ...base, id: 'read1', subject: 'read one', is_encrypted: false, read_at: '2026-12-29T10:01:00Z' },
-            { ...base, id: 'enc1', subject: ENCRYPTED_SUBJECT_PLACEHOLDER, is_encrypted: true },
+          threads: [
+            { ...base, id: 'unread1', thread_id: 'unread1', subject: 'unread one', is_encrypted: false, unread_count: 1 },
+            { ...base, id: 'read1', thread_id: 'read1', subject: 'read one', is_encrypted: false, unread_count: 0, read_at: '2026-12-29T10:01:00Z' },
+            { ...base, id: 'enc1', thread_id: 'enc1', subject: ENCRYPTED_SUBJECT_PLACEHOLDER, is_encrypted: true, unread_count: 1 },
           ],
           total: 3, page: 1, limit: 25,
         },
       }),
       markRead: async (id: string) => { calls.markRead.push(id); return { data: {} } },
       markUnread: async (id: string) => { calls.markUnread.push(id); return { data: {} } },
-      get: async (id: string) => { calls.get.push(id); return { data: { id } } },
-      peek: async (id: string) => { calls.peek.push(id); return { data: { id } } },
     },
   }
 })

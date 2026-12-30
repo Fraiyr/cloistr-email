@@ -3,11 +3,11 @@
 package email
 
 import (
-	"github.com/google/uuid"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"strings"
 	"sync"
 	"time"
@@ -489,7 +489,6 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		return nil, fmt.Errorf("user validation failed: %w", err)
 	}
 
-
 	// Get email
 	email, err := s.db.GetEmail(ctx, emailID)
 	if err != nil {
@@ -698,6 +697,23 @@ func (s *Service) fillBodyFields(
 	return
 }
 
+// OwnAddresses returns the user's active addresses, or none if they cannot be
+// looked up: a reply can still be written, the user just sees more recipients.
+func (s *Service) OwnAddresses(ctx context.Context, userNpub string) []string {
+	addrs, err := s.db.GetAddressesByPubkey(ctx, userNpub)
+	if err != nil {
+		s.logger.Warn("Failed to look up the user's own addresses", zap.Error(err))
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		if a.Active {
+			out = append(out, a.Username+"@"+a.Domain)
+		}
+	}
+	return out
+}
+
 // GetThreadMessages returns all messages in a thread for the given user, with
 // body fields fully resolved (storedMode / htmlBodyFor / server-side decrypt
 // if available), attachments populated, and SenderCheck suppressed on sent
@@ -716,6 +732,14 @@ func (s *Service) GetThreadMessages(ctx context.Context, userNpub, threadID stri
 	if !peek && len(messages) > 0 {
 		if err := s.db.MarkThreadRead(ctx, mailboxPubkey, threadID); err != nil {
 			s.logger.Warn("Failed to mark thread read", zap.Error(err))
+		} else {
+			// The rows were read before the mark: answer with what is true now.
+			now := time.Now()
+			for _, m := range messages {
+				if m.Direction == "received" && m.ReadAt == nil {
+					m.ReadAt = &now
+				}
+			}
 		}
 	}
 

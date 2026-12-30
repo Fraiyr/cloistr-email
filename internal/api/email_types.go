@@ -140,11 +140,11 @@ type RecipientSendResult struct {
 
 // GetEmailResponseV2 is the enhanced response for retrieving an email
 type GetEmailResponseV2 struct {
-	ID          string   `json:"id"`
-	From        string   `json:"from"`
-	To          []string `json:"to"`
-	CC          []string `json:"cc,omitempty"`
-	Subject     string   `json:"subject"`
+	ID      string   `json:"id"`
+	From    string   `json:"from"`
+	To      []string `json:"to"`
+	CC      []string `json:"cc,omitempty"`
+	Subject string   `json:"subject"`
 
 	// Body contains plaintext if:
 	// - Message was not encrypted
@@ -195,6 +195,10 @@ type GetEmailResponseV2 struct {
 	// SenderCheck is nostr, domain, failed or none, absent for older mail.
 	ThreadID    string `json:"thread_id,omitempty"`
 	SenderCheck string `json:"sender_check,omitempty"`
+	// Direction is "sent" or "received"; OwnAddresses are the user's own. The
+	// page needs both to work out who a reply goes to.
+	Direction    string   `json:"direction,omitempty"`
+	OwnAddresses []string `json:"own_addresses,omitempty"`
 }
 
 // EncryptionCapabilityResponse describes a user's encryption capabilities
@@ -307,31 +311,32 @@ type ListThreadsResponse struct {
 // ThreadMessageResponse is one message inside GET /email/thread/{id}.
 // Same shape as GetEmailResponseV2 minus attachment content, plus new_participant.
 type ThreadMessageResponse struct {
-	ID                       string   `json:"id"`
-	From                     string   `json:"from"`
-	To                       []string `json:"to"`
-	CC                       []string `json:"cc,omitempty"`
-	Subject                  string   `json:"subject"`
-	Body                     string   `json:"body,omitempty"`
-	HTMLBody                 string   `json:"html_body,omitempty"`
-	EncryptedBody            string   `json:"encrypted_body,omitempty"`
-	IsEncrypted              bool     `json:"is_encrypted"`
-	EncryptionMode           string   `json:"encryption_mode,omitempty"`
-	RequiresClientDecryption bool     `json:"requires_client_decryption"`
-	SenderPubkey             string   `json:"sender_pubkey,omitempty"`
-	MessageID                string   `json:"message_id,omitempty"`
-	InReplyTo                string   `json:"in_reply_to,omitempty"`
-	References               string   `json:"references,omitempty"`
-	ThreadID                 string   `json:"thread_id"`
-	SenderCheck              string   `json:"sender_check,omitempty"`
-	NewParticipant           bool     `json:"new_participant"`
-	Folder                   string   `json:"folder"`
-	Labels                   []string `json:"labels,omitempty"`
+	ID                       string                 `json:"id"`
+	From                     string                 `json:"from"`
+	To                       []string               `json:"to"`
+	CC                       []string               `json:"cc,omitempty"`
+	Subject                  string                 `json:"subject"`
+	Body                     string                 `json:"body,omitempty"`
+	HTMLBody                 string                 `json:"html_body,omitempty"`
+	EncryptedBody            string                 `json:"encrypted_body,omitempty"`
+	IsEncrypted              bool                   `json:"is_encrypted"`
+	EncryptionMode           string                 `json:"encryption_mode,omitempty"`
+	RequiresClientDecryption bool                   `json:"requires_client_decryption"`
+	SenderPubkey             string                 `json:"sender_pubkey,omitempty"`
+	MessageID                string                 `json:"message_id,omitempty"`
+	InReplyTo                string                 `json:"in_reply_to,omitempty"`
+	References               string                 `json:"references,omitempty"`
+	ThreadID                 string                 `json:"thread_id"`
+	SenderCheck              string                 `json:"sender_check,omitempty"`
+	NewParticipant           bool                   `json:"new_participant"`
+	Folder                   string                 `json:"folder"`
+	Labels                   []string               `json:"labels,omitempty"`
 	Attachments              []AttachmentResponseV2 `json:"attachments,omitempty"`
-	NostrVerified            bool     `json:"nostr_verified"`
-	NostrVerifiedAt          string   `json:"nostr_verified_at,omitempty"`
-	CreatedAt                string   `json:"created_at"`
-	ReadAt                   string   `json:"read_at,omitempty"`
+	NostrVerified            bool                   `json:"nostr_verified"`
+	NostrVerifiedAt          string                 `json:"nostr_verified_at,omitempty"`
+	CreatedAt                string                 `json:"created_at"`
+	ReadAt                   string                 `json:"read_at,omitempty"`
+	Direction                string                 `json:"direction,omitempty"`
 }
 
 // GetThreadResponse is the response for GET /email/thread/{id}.

@@ -43,6 +43,7 @@ let originals: Record<string, unknown> = {}
 let failGet = false
 let failOpen = false
 let openCalls = 0
+let holdOpen: Promise<void> | null = null
 let refuseEncrypted = false
 
 vi.mock('@cloistr/auth', async (orig) => ({
@@ -63,6 +64,7 @@ vi.mock('../lib/body-crypto', async (orig) => ({
   ...(await orig<typeof import('../lib/body-crypto')>()),
   openClientBody: async () => {
     openCalls++
+    if (holdOpen) await holdOpen
     if (failOpen) throw new Error('refused')
     return wrapProtectedHeaders('Salary review', 'the number is 90')
   },
@@ -337,6 +339,24 @@ describe('forward carries the original', () => {
     expect(bodyBox().value).toContain('Subject: Salary review')
     expect(bodyBox().value).not.toContain('Encrypted message')
     expect(radio('client').checked).toBe(true)
+  })
+
+  it('Send stays off while the original is still opening', async () => {
+    let release = () => {}
+    holdOpen = new Promise((r) => (release = r))
+    originals = { ...originals, ...encryptedAs('fw-5') }
+    await open('/compose?forward=fw-5')
+    await screen.findByText('Opening the original message…', {}, { timeout: 3000 })
+    fillTo()
+    fireEvent.change(subjectBox(), { target: { value: 'typed' } })
+    fireEvent.change(bodyBox(), { target: { value: 'typed note' } })
+    expect(sendButton().disabled).toBe(true)
+    fireEvent.click(sendButton())
+    expect(sent).toHaveLength(0)
+    holdOpen = null
+    release()
+    await waitFor(() => expect(bodyBox().value).toContain('the number is 90'), { timeout: 3000 })
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 3000 })
   })
 
   it('nothing to forward: says so, blocks Send even with text typed, and can be tried again', async () => {

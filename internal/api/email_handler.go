@@ -283,6 +283,8 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		NostrVerified:            result.NostrVerified,
 		ThreadID:                 result.ThreadID,
 		SenderCheck:              result.SenderCheck,
+		Direction:                result.Direction,
+		OwnAddresses:             h.emailSvc.OwnAddresses(r.Context(), userNpub),
 	}
 
 	if result.ReadAt != nil {
@@ -1034,6 +1036,7 @@ func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
 			ThreadID:                 threadID,
 			SenderCheck:              msg.SenderCheck,
 			NewParticipant:           isNew,
+			Direction:                msg.Direction,
 			Folder:                   msg.Folder,
 			Labels:                   msg.Labels,
 			Attachments:              attachmentList(msg.Attachments),

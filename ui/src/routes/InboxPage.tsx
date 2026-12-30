@@ -1,11 +1,11 @@
 import { useState, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { emailAPI, type Email } from '../lib/api'
+import { emailAPI, threadAPI, type Email, type EmailListResponse, type ThreadListResponse, type ThreadSummary } from '../lib/api'
 import { parseSearchQuery, hasOperators } from '../lib/search-operators'
 import { loadFilterRules, applyFilterRules } from '../lib/filters'
-import { ENCRYPTED_SUBJECT_PLACEHOLDER, parseProtectedHeaders, cacheProtectedSubject, cachedProtectedSubject } from '../lib/protected-headers'
-import { openClientBody } from '../lib/body-crypto'
+import { ENCRYPTED_SUBJECT_PLACEHOLDER, cachedProtectedSubject } from '../lib/protected-headers'
+import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
 import { useNostrAuth } from '@cloistr/auth'
 
@@ -64,13 +64,30 @@ export default function InboxPage() {
 
   const params = buildParams()
 
+  // The Inbox groups into conversations (R24); every other tab lists
+  // individual messages as before. Only the folder decides this — group=thread
+  // is a backend-level query param, not a client-side transform (design:
+  // "Rejected" > "Compute threads in the browser").
+  const isThreadMode = folder === 'inbox'
+
   const { data: response, isLoading, error } = useQuery({
     queryKey: ['emails', folder, page, search, labelFilter],
-    queryFn: () => emailAPI.list(params),
+    // Inbox and every other folder return different response shapes
+    // (ThreadListResponse vs EmailListResponse); the union is resolved below
+    // via the isThreadMode casts on rawEmails/threads.
+    queryFn: () =>
+      (isThreadMode ? threadAPI.list(params) : emailAPI.list(params)) as unknown as Promise<{
+        data: EmailListResponse | ThreadListResponse
+      }>,
   })
 
-  const rawEmails = response?.data?.emails || []
+  const rawEmails = (!isThreadMode && (response?.data as { emails?: Email[] } | undefined)?.emails) || []
   const emails = applyFilterRules(rawEmails, loadFilterRules())
+  const rawThreads: ThreadSummary[] = (isThreadMode && (response?.data as { threads?: ThreadSummary[] } | undefined)?.threads) || []
+  // A rule that marks a conversation's newest message read shows the row read.
+  const threads = applyFilterRules(rawThreads, loadFilterRules()).map((t, i) =>
+    t.read_at && !rawThreads[i].read_at ? { ...t, unread_count: 0 } : t,
+  )
   const total = response?.data?.total || 0
 
   // Client-encrypted messages show a placeholder subject; the real one is inside
@@ -80,21 +97,17 @@ export default function InboxPage() {
   const cmSigner = clientModeSigner(sessionSigner)
   const [, setSubjectsVersion] = useState(0)
   const [decryptingSubjects, setDecryptingSubjects] = useState(false)
-  const hiddenSubjects = emails.filter(
-    (e: Email) => e.is_encrypted && e.subject === ENCRYPTED_SUBJECT_PLACEHOLDER && cachedProtectedSubject(e.id) === undefined,
+  const hiddenSubjects = (isThreadMode ? threads : emails).filter(
+    (e: { id: string; is_encrypted: boolean; subject: string }) =>
+      e.is_encrypted && e.subject === ENCRYPTED_SUBJECT_PLACEHOLDER && cachedProtectedSubject(e.id) === undefined,
   )
   const showSubjects = async () => {
     setDecryptingSubjects(true)
     try {
       for (const e of hiddenSubjects) {
         try {
-          const full = (await emailAPI.peek(e.id)).data
-          if (!full.encrypted_body || !full.sender_pubkey) continue
           if (!cmSigner) break
-          const opened = parseProtectedHeaders(
-            await openClientBody(full.encrypted_body, full.sender_pubkey, cmSigner, cmSigner.nip44Decrypt),
-          )
-          if (opened.subject !== undefined) cacheProtectedSubject(e.id, opened.subject)
+          await openMessage((await emailAPI.peek(e.id)).data, cmSigner)
         } catch {
           // Not decryptable by this key; keep the placeholder.
         }
@@ -121,10 +134,11 @@ export default function InboxPage() {
     mutationFn: ({ id, starred }: { id: string; starred: boolean }) =>
       emailAPI.star(id, starred),
     onMutate: ({ id, starred }) => {
-      // Optimistic update
+      // Optimistic update. Star is only shown on the flat (non-thread) list,
+      // so the cached response here is always the plain Email list shape.
       queryClient.setQueryData(
         ['emails', folder, page, search, labelFilter],
-        (old: typeof response) => {
+        (old: { data: { emails: Email[] } } | undefined) => {
           if (!old) return old
           return {
             ...old,
@@ -143,28 +157,13 @@ export default function InboxPage() {
     },
   })
 
+  // id is a message id in flat mode, a thread_id in thread mode (the row's
+  // dot "marks the whole conversation" — design: "UI").
   const markReadMutation = useMutation({
-    mutationFn: ({ id, read }: { id: string; read: boolean }) =>
-      read ? emailAPI.markRead(id) : emailAPI.markUnread(id),
-    onMutate: ({ id, read }) => {
-      queryClient.setQueryData(
-        ['emails', folder, page, search, labelFilter],
-        (old: typeof response) => {
-          if (!old) return old
-          return {
-            ...old,
-            data: {
-              ...old.data,
-              emails: old.data.emails.map((e: Email) =>
-                e.id === id
-                  ? { ...e, read_at: read ? new Date().toISOString() : undefined }
-                  : e
-              ),
-            },
-          }
-        }
-      )
-    },
+    mutationFn: ({ id, read, thread }: { id: string; read: boolean; thread?: boolean }) =>
+      thread
+        ? read ? threadAPI.markRead(id) : threadAPI.markUnread(id)
+        : read ? emailAPI.markRead(id) : emailAPI.markUnread(id),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
     },
@@ -356,7 +355,7 @@ export default function InboxPage() {
       )}
 
       {/* Empty state */}
-      {!isLoading && !error && emails.length === 0 && (
+      {!isLoading && !error && (isThreadMode ? threads : emails).length === 0 && (
         <div className="flex-1 flex flex-col items-center justify-center text-cloistr-text-muted py-12">
           <div className="text-5xl mb-4">📭</div>
           <p className="text-base">
@@ -365,8 +364,91 @@ export default function InboxPage() {
         </div>
       )}
 
+      {/* Conversation list (Inbox only — R24) */}
+      {!isLoading && isThreadMode && threads.length > 0 && (
+        <div className="flex-1 overflow-y-auto">
+          <div className="px-4 py-2 border-b bg-cloistr-bg-elevated text-xs text-cloistr-text-muted">
+            <span>{total} conversation{total !== 1 ? 's' : ''}</span>
+          </div>
+          {threads.map((t: ThreadSummary) => {
+            const isUnread = t.unread_count > 0
+            return (
+              <div
+                key={t.thread_id}
+                className={`flex items-center gap-2 px-4 py-3 border-b transition select-none ${isUnread ? 'bg-cloistr-info/5' : ''} hover:bg-cloistr-bg-hover`}
+              >
+                <Link
+                  to={`/conversations/${encodeURIComponent(t.thread_id)}`}
+                  className="flex-1 min-w-0 flex flex-col gap-0.5"
+                >
+                  <div className="flex items-center gap-2 justify-between">
+                    <span className={`truncate text-sm ${isUnread ? 'font-semibold' : 'font-medium'} text-cloistr-text`}>
+                      {t.participants.length > 1 ? t.participants.join(', ') : t.from}
+                    </span>
+                    <span className="flex-shrink-0 text-xs text-cloistr-text-muted ml-2">
+                      {formatDate(t.created_at)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`truncate text-sm ${isUnread ? 'font-medium' : ''} text-cloistr-text`}>
+                      {cachedProtectedSubject(t.id) ?? (t.subject || '(No subject)')}
+                    </span>
+                    {t.message_count > 1 && (
+                      <span
+                        className="flex-shrink-0 text-xs px-1.5 py-0 rounded-full bg-cloistr-bg-hover text-cloistr-text-muted"
+                        aria-label={`${t.message_count} messages`}
+                      >
+                        {t.message_count}
+                      </span>
+                    )}
+                    {t.is_encrypted && (
+                      <span className="flex-shrink-0 text-xs text-cloistr-success" title="Encrypted">🔒</span>
+                    )}
+                    {t.nostr_verified && (
+                      <span className="flex-shrink-0 text-xs text-cloistr-info" title="Verified sender">✓</span>
+                    )}
+                    {t.has_attachments && (
+                      <span className="flex-shrink-0 text-xs text-cloistr-text-muted" title="Has attachments">📎</span>
+                    )}
+                    {t.labels?.includes(STAR_LABEL) && (
+                      <span className="flex-shrink-0 text-xs text-yellow-400" title="Starred">★</span>
+                    )}
+                  </div>
+                  {t.labels && t.labels.some((l) => l !== STAR_LABEL) && (
+                    <div className="flex gap-1 flex-wrap mt-0.5">
+                      {t.labels.filter((l) => l !== STAR_LABEL).map((label) => (
+                        <span key={label} className="px-1.5 py-0 text-xs bg-cloistr-primary/10 text-cloistr-primary rounded">
+                          {label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </Link>
+                <div className="flex-shrink-0 flex items-center gap-1">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      markReadMutation.mutate({ id: t.thread_id, read: isUnread, thread: true })
+                    }}
+                    aria-label={isUnread ? 'Mark read' : 'Mark unread'}
+                    title={isUnread ? 'Mark read' : 'Mark unread'}
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center text-cloistr-text-muted hover:text-cloistr-text"
+                  >
+                    {isUnread ? (
+                      <span className="w-2 h-2 rounded-full bg-cloistr-primary inline-block"></span>
+                    ) : (
+                      <span className="text-xs leading-none">●</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       {/* Email list */}
-      {!isLoading && emails.length > 0 && (
+      {!isLoading && !isThreadMode && emails.length > 0 && (
         <div className="flex-1 overflow-y-auto">
           {/* Select-all row */}
           <div className="flex items-center gap-2 px-4 py-2 border-b bg-cloistr-bg-elevated text-xs text-cloistr-text-muted">

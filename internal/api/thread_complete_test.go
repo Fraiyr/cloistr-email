@@ -157,3 +157,21 @@ func TestParseAddressArray(t *testing.T) {
 		t.Error("a display name makes the same person look new")
 	}
 }
+
+// The page works out unread state and reply recipients from these.
+func TestConversationTellsDirectionAndWhatOpeningMarkedRead(t *testing.T) {
+	h, db := threadHandler(t)
+	in := store(t, db, storage.Email{MessageID: ptr("<r@t>"), Direction: "received", Body: "hi"})
+	store(t, db, storage.Email{MessageID: ptr("<q@t>"), InReplyTo: ptr("<r@t>"), Direction: "sent", Body: "yes"})
+	if m := getThread(t, h, *in.ThreadID); m[0].Direction != "received" || m[1].Direction != "sent" || m[0].ReadAt != "" {
+		t.Fatalf("peek: %q %q read_at=%q", m[0].Direction, m[1].Direction, m[0].ReadAt)
+	}
+	w := callGetThread(h, strangerTestUser, *in.ThreadID, false)
+	var opened GetThreadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened.Messages[0].ReadAt == "" || opened.Messages[1].ReadAt != "" {
+		t.Errorf("opening: received read_at=%q, own read_at=%q; want only the received one set", opened.Messages[0].ReadAt, opened.Messages[1].ReadAt)
+	}
+}
