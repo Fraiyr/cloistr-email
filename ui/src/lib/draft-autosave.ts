@@ -47,12 +47,62 @@ export function composeDraftKey(context: {
  * Serializes `draft` to localStorage under `key`.
  * Fails silently on storage errors.
  */
-export function saveDraft(key: string, draft: ComposeDraft): void {
+/** Prefix of every key this module writes. */
+export const DRAFT_KEY_PREFIX = 'email_draft_'
+/** The stores this module uses, skipping any the environment lacks. */
+function stores(): Storage[] {
+  const out: Storage[] = []
   try {
-    const stored: StoredDraft = { v: DRAFT_VERSION, draft }
-    localStorage.setItem(key, JSON.stringify(stored))
+    if (typeof localStorage !== 'undefined') out.push(localStorage)
   } catch {
-    // Storage unavailable (private mode, quota) — fail silently.
+    // access denied
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') out.push(sessionStorage)
+  } catch {
+    // access denied
+  }
+  return out
+}
+function store(name: 'local' | 'session'): Storage | undefined {
+  try {
+    if (name === 'local') return typeof localStorage !== 'undefined' ? localStorage : undefined
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The account that has claimed the drafts in this page load (see
+ * claimDrafts). Until one has, nothing is restored or saved, so a page that
+ * mounts before the account is known cannot show another account's draft.
+ */
+let currentOwner: string | null = null
+
+/** Records, in EACH store, which account its drafts belong to. */
+const OWNER_KEY = DRAFT_KEY_PREFIX + 'owner'
+
+/**
+ * Saves `draft` under `key`. A sensitive draft (encrypted, or a reply to or
+ * forward of encrypted mail, so it can hold a decrypted subject or quoted
+ * text) goes to sessionStorage: it survives a reload but not closing the tab,
+ * and is never written to disk in clear. Others go to localStorage.
+ */
+export function saveDraft(key: string, draft: ComposeDraft, opts?: { sensitive?: boolean }): void {
+  const stored: StoredDraft = { v: DRAFT_VERSION, draft }
+  if (currentOwner === null) return
+  const [keep, other] = opts?.sensitive ? [store('session'), store('local')] : [store('local'), store('session')]
+  try {
+    keep?.setItem(OWNER_KEY, currentOwner)
+    keep?.setItem(key, JSON.stringify(stored))
+  } catch {
+    // Storage full or unavailable: the draft lives only in memory.
+  }
+  try {
+    other?.removeItem(key)
+  } catch {
+    // ignore
   }
 }
 
@@ -63,7 +113,13 @@ export function saveDraft(key: string, draft: ComposeDraft): void {
  */
 export function loadDraft(key: string): ComposeDraft | null {
   try {
-    const raw = localStorage.getItem(key)
+    if (currentOwner === null) return null
+    let raw: string | null = null
+    for (const st of [store('session'), store('local')]) {
+      if (!st || st.getItem(OWNER_KEY) !== currentOwner) continue
+      raw = st.getItem(key)
+      if (raw) break
+    }
     if (!raw) return null
 
     const parsed = JSON.parse(raw) as StoredDraft
@@ -90,11 +146,53 @@ export function loadDraft(key: string): ComposeDraft | null {
  * Call this after a successful send.
  */
 export function clearDraft(key: string): void {
-  try {
-    localStorage.removeItem(key)
-  } catch {
-    // Fail silently.
+  for (const st of stores()) {
+    try {
+      st.removeItem(key)
+    } catch {
+      // ignore
+    }
   }
+}
+
+/** Removes every saved draft, in both stores. Used on sign-out. */
+export function clearAllDrafts(): void {
+  currentOwner = null
+  for (const st of stores()) clearStore(st)
+}
+
+/** Removes this module's keys from one store. */
+function clearStore(st: Storage): void {
+  try {
+    const keys: string[] = []
+    for (let i = 0; i < st.length; i++) {
+      const k = st.key(i)
+      if (k && k.startsWith(DRAFT_KEY_PREFIX)) keys.push(k)
+    }
+    keys.forEach((k) => st.removeItem(k))
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Called with the signed-in account: if the saved drafts belong to another
+ * account, they are removed before this one can see them.
+ */
+export function claimDrafts(pubkey: string): void {
+  // Each store is checked on its own: a sign-out in one tab clears only that
+  // tab's session store, so another tab's store can still hold the previous
+  // account's drafts, stamped with that account.
+  for (const st of stores()) {
+    try {
+      // No owner: drafts saved before owners were recorded, account unknown.
+      if (st.getItem(OWNER_KEY) !== pubkey) clearStore(st)
+      st.setItem(OWNER_KEY, pubkey)
+    } catch {
+      // ignore
+    }
+  }
+  currentOwner = pubkey
 }
 
 /**

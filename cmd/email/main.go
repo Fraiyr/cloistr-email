@@ -370,9 +370,8 @@ func main() {
 			TLSKeyFile:     cfg.SMTPInboundTLSKey,
 		}
 
-		// Create SMTP server. The bounce handler intercepts DSNs before they are
-		// delivered as ordinary mail, so returned messages become abuse signal
-		// instead of inbox noise.
+		// Create SMTP server. The bounce handler records returned messages as an
+		// abuse signal; they are still delivered. Spam complaints are only recorded.
 		smtpServer = transport.NewSMTPServer(smtpConfig, inboundProcessor, inboundProcessor, logger,
 			transport.WithBounceHandler(bounceHandler),
 			transport.WithFBLHandler(fblHandler))

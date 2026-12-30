@@ -158,9 +158,9 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		case stderrors.Is(err, email.ErrSendSuspended):
 			errors.Forbidden("SEND_SUSPENDED", err.Error()).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientAttachmentNotEncrypted):
-			errors.BadRequest("ATTACHMENT_NOT_ENCRYPTED", err.Error()).WriteResponse(w)
+			errors.BadRequest("ATTACHMENT_NOT_ENCRYPTED", notEncryptedText).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientBodyNotEncrypted):
-			errors.BadRequest("BODY_NOT_ENCRYPTED", err.Error()).WriteResponse(w)
+			errors.BadRequest("BODY_NOT_ENCRYPTED", notEncryptedText).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientBCCUnsupported):
 			errors.BadRequest("CLIENT_MODE_BCC_UNSUPPORTED", err.Error()).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientRecipientKeyMismatch):
@@ -254,15 +254,7 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build attachment list (metadata only — content via separate endpoint)
-	var attachments []AttachmentResponseV2
-	for _, a := range result.Attachments {
-		at := AttachmentResponseV2{
-			Filename:     a.Filename,
-			ContentType:  derefString(a.ContentType),
-			AttachmentID: a.ID,
-		}
-		attachments = append(attachments, at)
-	}
+	attachments := attachmentList(result.Attachments)
 
 	resp := GetEmailResponseV2{
 		ID:                       result.ID,
@@ -305,6 +297,24 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// notEncryptedText answers a send marked as encrypted whose content is not. The
+// user cannot act on the reason, only on their signer.
+const notEncryptedText = "Your message was not encrypted properly, so it was not sent. Reconnect your signer or reload the page, then try again."
+
+// attachmentList describes a message's attachments, without their content.
+func attachmentList(atts []storage.Attachment) []AttachmentResponseV2 {
+	var out []AttachmentResponseV2
+	for _, a := range atts {
+		out = append(out, AttachmentResponseV2{
+			AttachmentID: a.ID,
+			Filename:     a.Filename,
+			ContentType:  derefString(a.ContentType),
+			Missing:      derefString(a.BlossomSHA256) == "",
+		})
+	}
+	return out
 }
 
 // ListEmailsV2 lists emails for the authenticated user

@@ -115,6 +115,7 @@ export interface Attachment {
   data_base64?: string       // set when fetched individually
   ciphertext?: string        // set when client-side encrypted
   requires_client_decryption?: boolean
+  missing?: boolean          // the content was never saved; only the name is known
 }
 
 export interface Email {
@@ -324,8 +325,9 @@ export const emailAPI = {
 
   removeLabel: (id: string, label: string) => apiV2.delete(`/email/${id}/labels`, { data: { label } }),
 
+  // Without a limit a lost connection would leave the download waiting forever.
   getAttachment: (emailId: string, attachmentId: string) =>
-    apiV2.get<Attachment>(`/email/${emailId}/attachments/${attachmentId}`),
+    apiV2.get<Attachment>(`/email/${emailId}/attachments/${attachmentId}`, { timeout: 120_000 }),
 
   bulk: (ids: string[], action: string, folder?: string) =>
     apiV2.post('/email/bulk', { ids, action, folder }),

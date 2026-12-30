@@ -30,6 +30,27 @@ var (
 		[]string{"transport", "verified"},
 	)
 
+	// InboundNotStoredTotal counts recipients whose copy of an incoming message
+	// was not stored, by whether the sender was told to retry or refused.
+	InboundNotStoredTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "inbound_not_stored_total",
+			Help:      "Incoming messages not stored for a recipient (temporary: sender retries; permanent: sender gets a bounce)",
+		},
+		[]string{"reason"},
+	)
+
+	// InboundAttachmentsMissingTotal counts attachments delivered as a visible
+	// "missing" note because their content could not be saved.
+	InboundAttachmentsMissingTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "inbound_attachments_missing_total",
+			Help:      "Incoming attachments whose content could not be saved and is shown as missing",
+		},
+	)
+
 	// EmailSendDuration tracks email send latency
 	EmailSendDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -269,4 +290,17 @@ func RecordNIP05Lookup(cached bool, success bool) {
 	} else {
 		NIP05LookupsTotal.WithLabelValues("failure").Inc()
 	}
+}
+
+// Reasons for InboundNotStoredTotal.
+const (
+	NotStoredTemporary = "temporary"
+	NotStoredPermanent = "permanent"
+)
+
+// A counter that first appears when it is first incremented shows no increase
+// for that increment, so an alert would miss the first loss after a restart.
+func init() {
+	InboundNotStoredTotal.WithLabelValues(NotStoredTemporary)
+	InboundNotStoredTotal.WithLabelValues(NotStoredPermanent)
 }

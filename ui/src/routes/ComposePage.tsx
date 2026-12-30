@@ -14,11 +14,13 @@ import {
   replySubject,
   forwardSubject,
   buildClientModeSend,
+  messageText,
   resolveClientRecipients,
   RecipientKeyError,
   isEncryptionRefusal,
 } from '../lib/email-compose'
 import { clientModeSigner } from '../lib/client-signer'
+import { fetchAttachment, openedMessage, openMessage } from '../lib/open-message'
 import { useNostrAuth } from '@cloistr/auth'
 import { cachedProtectedSubject } from '../lib/protected-headers'
 import { composeDraftKey, saveDraft, loadDraft, clearDraft, hasDraftContent } from '../lib/draft-autosave'
@@ -115,6 +117,40 @@ export default function ComposePage() {
 
   const originalEmail = originalResponse?.data as Email | undefined
 
+  // A reply to, or forward of, an encrypted message starts encrypted whatever
+  // the user's default, because it carries the decrypted subject and may quote
+  // the decrypted text. Sending it without encryption is an explicit choice
+  // made after a warning (plainConfirmed), never a default or a fallback.
+  // A server draft that was saved sealed counts the same way: it may be a
+  // reply to encrypted mail, and the draft does not record what it answers.
+  const [draftSealed, setDraftSealed] = useState(false)
+  const originalEncrypted =
+    draftSealed ||
+    (!!originalEmail &&
+      (originalEmail.is_encrypted ||
+        !!originalEmail.requires_client_decryption ||
+        cachedProtectedSubject(originalEmail.id) !== undefined))
+  // Until the original has loaded (or if it failed to), it may be encrypted:
+  // treat it so, for the Send check and the server save.
+  const originalPending = !!originalId && !originalEmail
+  const treatEncrypted = originalEncrypted || originalPending
+  // Server-side mode encrypts the body only; its subject travels readable, so
+  // it needs the same confirm as no encryption.
+  const subjectReadable = encryptionMode === 'none' || encryptionMode === 'server'
+  const [plainConfirmed, setPlainConfirmed] = useState(false)
+  const plainNeedsConfirm = treatEncrypted && subjectReadable && !plainConfirmed
+  // A forward is sent only once it holds the original. An encrypted original is
+  // decrypted here first; without that the message would go out as a header
+  // block with nothing under it.
+  const [forwardFilled, setForwardFilled] = useState(false)
+  const [openError, setOpenError] = useState(false)
+  const [openAttempt, setOpenAttempt] = useState(0)
+  const [carryingFiles, setCarryingFiles] = useState(false)
+  const [filesLeftOut, setFilesLeftOut] = useState<string[]>([])
+  const forwardPending = !!forwardId && !forwardFilled
+  // A confirm covers one mode choice: any change of mode asks again.
+  useEffect(() => setPlainConfirmed(false), [encryptionMode])
+
   // The user's preferred encryption mode. Until it loads (or if it fails to)
   // the mode is not settled and nothing is saved to the server.
   const { data: capResponse } = useQuery({
@@ -148,6 +184,7 @@ export default function ComposePage() {
         setSubject(fields.subject)
         setBody(fields.body)
         setEncryptionMode(fields.encryptionMode)
+        setDraftSealed(fields.encryptionMode !== 'none')
         setModeSettled(true)
         serverCopyPlain.current = fields.encryptionMode === 'none'
         setPrefilled(true)
@@ -177,6 +214,7 @@ export default function ComposePage() {
       setModeSettled(true)
       setShowCc(draft.showCc)
       setPrefilled(true)
+      setForwardFilled(true)
       setDraftRestoredAt(draft.savedAt)
     }
     hasInitializedDraft.current = true
@@ -186,6 +224,10 @@ export default function ComposePage() {
   useEffect(() => {
     if (!originalEmail || prefilled) return
     setPrefilled(true)
+    if (originalEncrypted) {
+      setEncryptionMode('client')
+      setModeSettled(true)
+    }
 
     const signature = localStorage.getItem('email_signature') || ''
     const sigBlock = signature ? `\n\n-- \n${signature}` : ''
@@ -194,18 +236,61 @@ export default function ComposePage() {
       setTo(originalEmail.from)
       setSubject(replySubject(cachedProtectedSubject(originalEmail.id) ?? originalEmail.subject))
       const date = new Date(originalEmail.created_at).toLocaleString()
-      setBody(sigBlock + quoteBody(originalEmail.from, date, originalEmail.body || ''))
-    }
-
-    if (forwardId) {
-      setSubject(forwardSubject(cachedProtectedSubject(originalEmail.id) ?? originalEmail.subject))
-      const date = new Date(originalEmail.created_at).toLocaleString()
-      setBody(
-        sigBlock +
-          forwardBlock(originalEmail.from, date, originalEmail.subject, originalEmail.body || ''),
-      )
+      // Encrypted text is quoted only if the user has opened it.
+      const text = messageText(originalEmail) || openedMessage(originalEmail.id)?.body
+      setBody(sigBlock + (text ? quoteBody(originalEmail.from, date, text) : ''))
     }
   }, [originalEmail, replyId, forwardId, prefilled])
+
+  // Fill in a forward: decrypt the original if needed, then its text and files.
+  const signerReady = cmSigner !== null
+  useEffect(() => {
+    if (!forwardId || !originalEmail || forwardFilled) return
+    let cancelled = false
+    setOpenError(false)
+    const fill = async () => {
+      let subject = originalEmail.subject
+      let text = messageText(originalEmail)
+      await null // so a run that is cancelled at once adds nothing
+      if (originalEmail.requires_client_decryption) {
+        if (!cmSigner) throw new Error('no signer')
+        const opened = await openMessage(originalEmail, cmSigner)
+        subject = opened.subject ?? subject
+        text = opened.body
+      }
+      if (cancelled) return
+      const signature = localStorage.getItem('email_signature') || ''
+      const date = new Date(originalEmail.created_at).toLocaleString()
+      setSubject(forwardSubject(subject))
+      // Keep anything typed while the original was being opened.
+      setBody((typed) => typed + (signature ? `\n\n-- \n${signature}` : '') + forwardBlock(originalEmail.from, date, subject, text))
+      setForwardFilled(true)
+
+      const files = originalEmail.attachments ?? []
+      if (files.length === 0) return
+      setCarryingFiles(true)
+      const results = await Promise.allSettled(
+        files.map((f) => (f.missing ? Promise.reject(new Error('missing')) : fetchAttachment(originalEmail.id, f, cmSigner))),
+      )
+      // Not guarded by `cancelled`: filling in the text re-runs this effect.
+      setAttachments((have) => [...have, ...results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))])
+      setFilesLeftOut(files.filter((_, i) => results[i].status === 'rejected').map((f) => f.filename))
+      setCarryingFiles(false)
+    }
+    fill().catch(() => {
+      if (!cancelled) setOpenError(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [originalEmail, forwardId, forwardFilled, signerReady, openAttempt]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A restored forward has its text, but files are never kept in a draft.
+  useEffect(() => {
+    if (forwardId && draftRestoredAt && originalEmail?.attachments) {
+      setFilesLeftOut(originalEmail.attachments.map((f) => f.filename))
+    }
+  }, [forwardId, draftRestoredAt, originalEmail])
 
   // On a fresh compose (no reply/forward), prepend the signature once
   useEffect(() => {
@@ -219,17 +304,17 @@ export default function ComposePage() {
 
   // Debounced autosave
   useEffect(() => {
-    if (!hasInitializedDraft.current) return
+    if (!hasInitializedDraft.current || forwardPending) return
 
     const timer = setTimeout(() => {
       const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
       if (hasDraftContent(draft)) {
-        saveDraft(draftKey, draft)
+        saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
       }
     }, 1500)
 
     return () => clearTimeout(timer)
-  }, [to, cc, subject, body, encryptionMode, showCc, draftKey])
+  }, [to, cc, subject, body, encryptionMode, showCc, draftKey, treatEncrypted, forwardPending])
 
   // Debounced server save: the first save creates the draft, later saves
   // update it. An encrypted draft is sealed to the sender first; with no
@@ -237,7 +322,10 @@ export default function ComposePage() {
   // plaintext and the mode has just become encrypted, the save runs at once,
   // and if the draft cannot be sealed the plaintext copy is blanked instead.
   useEffect(() => {
-    if (!hasInitializedDraft.current || !serverDraftReady.current || !modeSettled) return
+    if (!hasInitializedDraft.current || !serverDraftReady.current || !modeSettled || forwardPending) return
+    // Never store a plaintext copy of a reply to encrypted mail before the
+    // user has confirmed sending it without encryption.
+    if (plainNeedsConfirm) return
     const replacingPlain = encryptionMode !== 'none' && serverCopyPlain.current && serverDraftId.current !== null
     if (!replacingPlain && !hasDraftContent({ to, cc, subject, body, encryptionMode, showCc, savedAt: 0 })) return
 
@@ -262,7 +350,7 @@ export default function ComposePage() {
     }, replacingPlain ? 0 : SERVER_DRAFT_DELAY_MS)
 
     return () => clearTimeout(timer)
-  }, [to, cc, subject, body, encryptionMode, modeSettled]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [to, cc, subject, body, encryptionMode, modeSettled, forwardPending]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Discover recipient's pubkey when email changes
   useEffect(() => {
@@ -397,6 +485,7 @@ export default function ComposePage() {
   })
 
   const handleSend = async () => {
+    if (plainNeedsConfirm || forwardPending || carryingFiles) return
     if (!to || !subject || !body) {
       alert('Please fill in all required fields')
       return
@@ -419,6 +508,14 @@ export default function ComposePage() {
   const refusedForEncryption = sendMutation.isError && isEncryptionRefusal(sendMutation.error)
   const sendWithoutEncryption = () => {
     setEncryptionMode('none')
+    // For a reply to encrypted mail, stop at the warning instead of sending.
+    // A confirm given for a readable subject in server mode does not cover
+    // sending the whole message in clear.
+    if (treatEncrypted && (encryptionMode !== 'none' || !plainConfirmed)) {
+      setModeSettled(true)
+      sendMutation.reset()
+      return
+    }
     sendMutation.mutate({ withoutEncryption: true })
   }
 
@@ -533,6 +630,21 @@ export default function ComposePage() {
           <label className="block text-sm font-medium text-cloistr-text mb-1">
             Message
           </label>
+          {forwardPending && !openError && (
+            <div role="status" className="mb-2 text-sm text-cloistr-text">Opening the original message…</div>
+          )}
+          {forwardPending && openError && (
+            <div role="alert" className="mb-2 p-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
+              This message could not be decrypted, so there is nothing to forward.
+              <button
+                type="button"
+                onClick={() => setOpenAttempt((n) => n + 1)}
+                className="ml-3 min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover transition"
+              >
+                Try again
+              </button>
+            </div>
+          )}
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}
@@ -544,6 +656,14 @@ export default function ComposePage() {
 
         {/* Attachments */}
         <div className="mb-4">
+          {carryingFiles && (
+            <div role="status" className="mb-2 text-sm text-cloistr-text">Adding the original's attachments…</div>
+          )}
+          {filesLeftOut.length > 0 && (
+            <div className="mb-2 text-sm text-cloistr-text">
+              Not included from the original: {filesLeftOut.join(', ')}
+            </div>
+          )}
           {/* Hidden file input */}
           <input
             ref={fileInputRef}
@@ -673,6 +793,37 @@ export default function ComposePage() {
           </div>
         </div>
 
+        {treatEncrypted && subjectReadable && (
+          <div role="alert" className="mb-4 p-4 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">
+            <p className="font-medium text-cloistr-text">
+              {forwardId
+                ? 'You are forwarding an encrypted message.'
+                : replyId
+                  ? 'You are replying to an encrypted message.'
+                  : 'This draft was saved encrypted.'}
+            </p>
+            <p className="mt-1 text-cloistr-text-muted">
+              {encryptionMode === 'server'
+                ? 'Server-side encryption protects the text but not the subject: the subject travels as ordinary email that mail servers on the way can read.'
+                : 'Without encryption, the subject, your text and any quoted text travel as ordinary email that mail servers on the way can read.'}
+              {originalPending && ' The original message has not loaded, so Mail treats it as encrypted.'}
+            </p>
+            {plainConfirmed ? (
+              <p className="mt-2 text-cloistr-text">
+                {encryptionMode === 'server' ? 'The subject will be sent readable.' : 'This message will be sent without encryption.'}
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPlainConfirmed(true)}
+                className="mt-3 min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover transition"
+              >
+                {encryptionMode === 'server' ? 'Send with a readable subject anyway' : 'Send without encryption anyway'}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Error Display
             Two cases:
             - AxiosError: a backend/network failure (wrong path, server error, etc.)
@@ -721,7 +872,7 @@ export default function ComposePage() {
         <div className="flex items-center gap-3 flex-wrap">
           <button
             onClick={handleSend}
-            disabled={sendMutation.isPending || !to || !subject || !body}
+            disabled={sendMutation.isPending || !to || !subject || !body || plainNeedsConfirm || forwardPending || carryingFiles}
             className="min-h-[44px] px-6 py-2 bg-cloistr-primary text-white font-medium rounded-lg hover:bg-cloistr-primary-hover disabled:opacity-50 disabled:cursor-not-allowed transition"
           >
             {sendMutation.isPending ? 'Sending...' : 'Send'}
