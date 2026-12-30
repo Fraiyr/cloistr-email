@@ -3,13 +3,13 @@ package email
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/blossom"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -73,10 +73,7 @@ func (failingUploader) UploadFor(context.Context, string, []byte) (StoredBlob, e
 }
 
 func TestE2EInboundUploadFailureDoesNotLogFilename(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run")
-	}
+	dbURL := testdb.Fresh(t)
 	ctx := context.Background()
 	db, err := storage.NewPostgres(dbURL, zap.NewNop())
 	if err != nil {

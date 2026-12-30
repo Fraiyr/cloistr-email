@@ -2,7 +2,6 @@ package email
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/nbd-wtf/go-nostr"
@@ -10,19 +9,16 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 )
 
 // TestE2EGetEmailCarriesThreadAndSenderCheck: opening one message returns
 // its conversation id and its sender check, so the message page can link to
 // the conversation and show the warning the conversation page shows.
 //
-//	Run with: DATABASE_URL='postgres://...?sslmode=disable&search_path=email,public' \
-//	  go test ./internal/email/ -run ThreadAndSenderCheck -v
+// Needs a Postgres; see internal/testdb.
 func TestE2EGetEmailCarriesThreadAndSenderCheck(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run the e2e thread-fields test")
-	}
+	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
 	ctx := context.Background()
 	db, err := storage.NewPostgres(dbURL, logger)

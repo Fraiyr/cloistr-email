@@ -62,8 +62,17 @@ test:unit:
   # than in ci-templates keeps every other repo on 30m. The suite's runtime is
   # the real problem and is worth cutting down separately.
   timeout: 50m
+  services:
+    - name: postgres:17-alpine
+      alias: postgres
+      variables:
+        POSTGRES_PASSWORD: test
   variables:
-    GO_TEST_EXTRA: "-short"
+    # internal/testdb gives each database test its own database here, and fails
+    # the test instead of skipping it when this server is missing. -v names each
+    # test in the log: without it a package whose tests all skip prints "ok".
+    TEST_PG_ADMIN_URL: "postgres://postgres:test@postgres:5432/postgres?sslmode=disable"
+    GO_TEST_EXTRA: "-short -v"
 
 test:lint:
   extends: [.go-lint, .cloistr-rules]

@@ -3,8 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -12,52 +10,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"go.uber.org/zap"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/configs"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 )
 
-// These tests run the migrator against a real Postgres. Each test gets its own
-// throwaway database, created and dropped through TEST_PG_ADMIN_URL (a role
-// with CREATEDB). A separate variable from DATABASE_URL on purpose: nothing
-// here may ever run against a configured application database.
-//
-//	docker run -d -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:17-alpine
-//	TEST_PG_ADMIN_URL='postgres://postgres:test@localhost:55432/postgres?sslmode=disable' \
-//	  go test ./internal/storage -run Migrat -v
+// These tests run the migrator against a real Postgres; see internal/testdb.
 
 func freshDB(t *testing.T) *sql.DB {
 	t.Helper()
-	adminURL := os.Getenv("TEST_PG_ADMIN_URL")
-	if adminURL == "" {
-		t.Skip("set TEST_PG_ADMIN_URL to run the migrator tests against a real Postgres")
-	}
-	admin, err := sql.Open("postgres", adminURL)
-	if err != nil {
-		t.Fatalf("open admin: %v", err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	name := fmt.Sprintf("migtest_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
-		t.Fatalf("create database: %v", err)
-	}
-
-	u, err := url.Parse(adminURL)
-	if err != nil {
-		t.Fatalf("parse admin url: %v", err)
-	}
-	u.Path = "/" + name
-	db, err := sql.Open("postgres", u.String())
+	db, err := sql.Open("postgres", testdb.Empty(t))
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = db.Close()
-		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
-	})
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/nbd-wtf/go-nostr"
 	"go.uber.org/zap"
 )
@@ -17,7 +17,7 @@ import (
 // error is what makes the SMTP server answer "try again later" instead of
 // "accepted", against a real database.
 //
-// Run with DATABASE_URL set (schema search_path=email,public).
+// Needs a Postgres; see internal/testdb.
 
 type inboundFixture struct {
 	db   *storage.PostgreSQL
@@ -26,10 +26,7 @@ type inboundFixture struct {
 
 func newInboundFixture(t *testing.T) *inboundFixture {
 	t.Helper()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to run")
-	}
+	dbURL := testdb.Fresh(t)
 	db, err := storage.NewPostgres(dbURL, zap.NewNop())
 	if err != nil {
 		t.Fatalf("connect: %v", err)

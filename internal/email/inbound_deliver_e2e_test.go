@@ -12,7 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Run with DATABASE_URL set; see inbound_store_failure_e2e_test.go.
+// Needs a Postgres; see internal/testdb.
 
 // scriptedUploader fails each upload with the next error in the list, and
 // succeeds once the list is used up.

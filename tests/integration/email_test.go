@@ -2,12 +2,12 @@ package integration
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -20,21 +20,9 @@ func getTestLogger(t *testing.T) *zap.Logger {
 	return logger
 }
 
-// skipIfNoDatabase skips the test if DATABASE_URL is not set
-func skipIfNoDatabase(t *testing.T) string {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = os.Getenv("TEST_DATABASE_URL")
-	}
-	if dbURL == "" {
-		t.Skip("Skipping integration test: DATABASE_URL or TEST_DATABASE_URL not set")
-	}
-	return dbURL
-}
-
 // TestEmailStorageIntegration tests email CRUD operations with real PostgreSQL
 func TestEmailStorageIntegration(t *testing.T) {
-	dbURL := skipIfNoDatabase(t)
+	dbURL := testdb.Fresh(t)
 	logger := getTestLogger(t)
 	defer func() { _ = logger.Sync() }()
 
@@ -373,7 +361,7 @@ func TestEncryptionModeHandling(t *testing.T) {
 
 // TestNIP05CacheIntegration tests NIP-05 cache with real database
 func TestNIP05CacheIntegration(t *testing.T) {
-	dbURL := skipIfNoDatabase(t)
+	dbURL := testdb.Fresh(t)
 	logger := getTestLogger(t)
 	defer func() { _ = logger.Sync() }()
 
