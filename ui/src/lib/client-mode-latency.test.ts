@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { nip44, generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools'
 import type { SignerInterface } from '@cloistr/auth'
 import { buildClientModeSend } from './email-compose'
@@ -40,6 +40,11 @@ function delayedSigner(delayMs: number) {
 
 const DELAY = 100
 
+// 27 signer calls one after the other take 3 s on an idle machine, and a busy
+// CI runner needs several times that. The comparison below is the test, not
+// this limit.
+vi.setConfig({ testTimeout: 60_000 })
+
 const recipients = Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`r${i}@example.com`, getPublicKey(generateSecretKey())]))
 const attachments = [1, 2, 3].map((i) => ({ filename: `f${i}.bin`, data_base64: btoa(`file ${i}`) }))
 const msg = { subject: 's', body: 'b', attachments }
@@ -55,14 +60,20 @@ async function measure(concurrency?: number) {
 }
 
 describe('client-mode send latency through a remote signer (5 recipients, 3 attachments)', () => {
-  // Sequential this was (R+1)*(1+A)+A = 27 calls, measured at 2919 ms with
-  // 100 ms per call. 27 calls at 6 in flight is 5 rounds (~500 ms) plus
-  // local crypto. The bound leaves room for slow CI while still failing the
-  // sequential version.
+  // Sequential this is (R+1)*(1+A)+A = 27 signer calls; 27 calls at 6 in
+  // flight is 5 rounds. Compare against a one-at-a-time run in the same
+  // process rather than a wall-clock limit, so a slow or busy machine slows
+  // both runs alike: the pool must take well under half the sequential time
+  // (ideal is about 5/27), which the sequential version cannot pass.
   it('default pool: a few rounds, not 27', async () => {
-    const { ms, maxInFlight } = await measure()
-    console.info(`default pool (${DEFAULT_SIGNER_CONCURRENCY}): ${Math.round(ms)} ms, max in flight ${maxInFlight}`)
-    expect(ms).toBeLessThan(DELAY * 12)
+    const sequential = await measure(1)
+    const pooled = await measure()
+    console.info(
+      `sequential: ${Math.round(sequential.ms)} ms; default pool (${DEFAULT_SIGNER_CONCURRENCY}): ${Math.round(pooled.ms)} ms, max in flight ${pooled.maxInFlight}`,
+    )
+    expect(sequential.ms).toBeGreaterThanOrEqual(DELAY * 27)
+    expect(pooled.maxInFlight).toBe(DEFAULT_SIGNER_CONCURRENCY)
+    expect(pooled.ms).toBeLessThan(sequential.ms / 2)
   })
 
   // A big send must not burst the shared signer.
