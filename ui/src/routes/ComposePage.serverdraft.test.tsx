@@ -277,6 +277,20 @@ describe('the copy on this device', () => {
     cleanup()
   }
 
+  it('text restored after a failed save goes to the same draft, not a second one', async () => {
+    await renderAt('/compose')
+    type('first')
+    await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    await waitFor(() => expect(loadDraft('email_draft_compose')?.body).toBe(''), WAIT)
+    type('first and more')
+    await waitFor(() => expect(loadDraft('email_draft_compose')?.body).toBe('first and more'), WAIT)
+    cleanup()
+    await renderAt('/compose')
+    type('first and more, again')
+    await waitFor(() => expect(updated.some((u) => u.id === 'srv-1' && u.req.body === 'first and more, again')).toBe(true), WAIT)
+    expect(created).toHaveLength(1)
+  }, 30000)
+
   it('a reload while the server is down keeps the draft, says so, and tries again', async () => {
     await savedAndLeft()
     getStatus = 503

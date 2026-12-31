@@ -32,6 +32,8 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
 import { onLeaveAccount } from '../lib/page-account'
 import { contentDigest, sendOnce } from '../lib/send-once'
+import { reportUnsent, type Unsent } from '../lib/unsent'
+import NoAddressNotice from '../components/NoAddressNotice'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -359,6 +361,8 @@ export default function ComposePage() {
   // The text the server holds in readable form, to see whether it is current.
   const onServer = useRef<string | null>(null)
   const written = JSON.stringify([to, cc, subject, body, encryptionMode])
+  // What the server has, sealed or not.
+  const savedText = useRef<string | null>(null)
   const writtenNow = useRef(written)
   writtenNow.current = written
   const saveNow = useRef(() => {})
@@ -369,6 +373,15 @@ export default function ComposePage() {
     }
   }
   useEffect(() => onLeaveAccount(() => saveNow.current()), [])
+
+  const unsent = useRef<() => Unsent>(() => 'none')
+  unsent.current = () => {
+    const signature = (localStorage.getItem('email_signature') || '').trim()
+    const text = body.trim()
+    if (!to.trim() && !cc.trim() && !subject.trim() && (text === '' || text === `-- \n${signature}`)) return 'none'
+    return savedText.current === written ? 'saved' : 'unsaved'
+  }
+  useEffect(() => reportUnsent(() => unsent.current()), [])
 
   // Debounced autosave
   useEffect(() => {
@@ -409,6 +422,7 @@ export default function ComposePage() {
         }
         serverCopyPlain.current = req.encryption_mode === 'none' && (req.body !== '' || req.subject !== '')
         setServerDraftStatus('saved')
+        savedText.current = written
         // Unless something was typed meanwhile, the readable copy here has done
         // its work. Leave only the id, to reopen the draft after a reload.
         if (encryptionMode === 'none' && writtenNow.current === written && draftsOwner() === owner) {
@@ -633,6 +647,7 @@ export default function ComposePage() {
           {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
         </p>
       )}
+      <NoAddressNotice />
       {resumeFailed && (
         <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 px-4 py-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
           <span className="flex-1">Your saved draft could not be opened. It is still in Drafts.</span>

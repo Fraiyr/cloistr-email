@@ -14,6 +14,7 @@ import { emailAPI, endServerSession } from '../lib/api'
 import { claimDrafts, clearAllDrafts } from '../lib/draft-autosave'
 import { adoptAccount, isAccountReplaced, releaseAccount, useAccountReplaced } from '../lib/page-account'
 import AccountReplaced from './AccountReplaced'
+import { unsentState } from '../lib/unsent'
 
 /**
  * Key for the desktop icons-only preference.
@@ -274,11 +275,13 @@ export default function Layout() {
               // The stored session may be somebody else's by now; it is not
               // this page's to end.
               if (isAccountReplaced()) return
+              const unsent = unsentState()
+              if (unsent === 'unsaved' && !confirm('Your message is not saved yet. Sign out and lose it?')) return
               // Saved drafts can hold decrypted text: none survive sign-out.
               clearAllDrafts()
               endServerSession()
               logout()
-              navigate('/login')
+              navigate('/login', unsent === 'saved' ? { state: { notice: 'Your message is saved in Drafts.' } } : undefined)
             },
           }}
         />

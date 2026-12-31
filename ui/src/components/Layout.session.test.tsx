@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /** The header's sign-out handler also tells Mail's own server. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { act, cleanup, render } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const captured = vi.hoisted(() => ({ onLogout: () => {} }))
@@ -22,6 +22,13 @@ vi.mock('@cloistr/ui/components', async (importOriginal) => {
 })
 
 import Layout from './Layout'
+import { reportUnsent, type Unsent } from '../lib/unsent'
+
+let at: { state: unknown }
+function Where() {
+  at = useLocation()
+  return null
+}
 
 describe('Layout session handling', () => {
   const fetchMock = vi.fn()
@@ -34,6 +41,7 @@ describe('Layout session handling', () => {
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={['/inbox']}>
           <Layout />
+          <Where />
         </MemoryRouter>
       </QueryClientProvider>,
     )
@@ -56,6 +64,23 @@ describe('Layout session handling', () => {
     expect(localStorage.getItem('email_draft_compose')).toBeNull()
     expect(sessionStorage.getItem('email_draft_reply_x')).toBeNull()
     expect(localStorage.getItem('email_signature')).toBe('sig')
+  })
+
+  it('asks before it loses an unsaved message, and says where a saved one is', () => {
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    fetchMock.mockResolvedValue(new Response('{}'))
+    let state: Unsent = 'unsaved'
+    const stop = reportUnsent(() => state)
+    captured.onLogout()
+    expect(ask).toHaveBeenCalledOnce()
+    expect(logout).not.toHaveBeenCalled()
+    state = 'saved'
+    act(() => captured.onLogout())
+    expect(ask).toHaveBeenCalledOnce()
+    expect(logout).toHaveBeenCalledOnce()
+    expect(at.state).toEqual({ notice: 'Your message is saved in Drafts.' })
+    stop()
+    ask.mockRestore()
   })
 
   it('sends the current token to the server, then clears the page', () => {

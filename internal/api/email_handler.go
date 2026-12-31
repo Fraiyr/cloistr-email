@@ -189,7 +189,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case stderrors.Is(err, identity.ErrNoUnifiedAddress),
 			stderrors.Is(err, identity.ErrAddressNotVerified):
-			errors.Forbidden("SENDER_ADDRESS_REQUIRED", err.Error()).WriteResponse(w)
+			errors.Forbidden("SENDER_ADDRESS_REQUIRED", "You need a Cloistr address before you can send mail. You choose it in Me.").WriteResponse(w)
 		case stderrors.Is(err, identity.ErrFromAddressMismatch),
 			stderrors.Is(err, identity.ErrAddressOwnershipMismatch):
 			errors.Forbidden("SENDER_ADDRESS_MISMATCH", err.Error()).WriteResponse(w)

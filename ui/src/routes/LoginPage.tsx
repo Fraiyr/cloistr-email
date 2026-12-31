@@ -45,6 +45,7 @@ export default function LoginPage() {
   // detects repeated /login ↔ protected-route oscillation. Show it here so the
   // user knows something went wrong and can take action (sign in manually).
   const location = useLocation()
+  const notice = (location.state as { notice?: string } | null)?.notice ?? null
   const locationError = (location.state as { authError?: string } | null)?.authError ?? null
 
   const handleClose = async () => {
@@ -85,6 +86,11 @@ export default function LoginPage() {
           Nostr-native email, with end-to-end encryption when you choose it. One address for email, Nostr, and Lightning.
         </p>
 
+        {notice && (
+          <p role="status" className="mb-6 rounded-lg border border-[var(--cloistr-border)] px-4 py-3 text-sm">
+            {notice}
+          </p>
+        )}
         {displayError && (
           <div className="mb-6 rounded-lg border border-[var(--cloistr-error,#f87171)]/40 bg-[var(--cloistr-error,#f87171)]/10 px-4 py-3 text-sm text-[var(--cloistr-error,#dc2626)]">
             {displayError}
