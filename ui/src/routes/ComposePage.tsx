@@ -522,8 +522,8 @@ export default function ComposePage() {
         serverDraftId.current = null
       }
       const missed = (result.recipient_results ?? []).filter((r) => !r.success)
-      // Not a failed send: whoever got it must not get it twice.
-      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error })) } } : undefined)
+      // Not a failed send: whoever got it, or may have, must not get it twice.
+      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown })) } } : undefined)
     },
   })
   // The button says "Sending..." at once; a slow send says that it is alive.

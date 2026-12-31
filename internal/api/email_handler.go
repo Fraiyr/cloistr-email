@@ -35,6 +35,9 @@ type EmailHandler struct {
 
 	// sends is nil in tests that do not need it.
 	sends SendLedger
+
+	// sendTime bounds one send.
+	sendTime time.Duration
 }
 
 // NewEmailHandler creates a new email handler
@@ -42,6 +45,7 @@ func NewEmailHandler(emailSvc *email.Service, logger *zap.Logger) *EmailHandler 
 	return &EmailHandler{
 		emailSvc: emailSvc,
 		logger:   logger,
+		sendTime: sendTime,
 	}
 }
 
@@ -150,7 +154,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 
 	// Once begun, a send is finished even when the page goes away or nginx
 	// gives up: the message may be out already.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), sendTime)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), h.sendTime)
 	defer cancel()
 	if req.SendID != "" && h.sends != nil {
 		if !isValidUUID(req.SendID) {
@@ -172,6 +176,8 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		if req.SendID == "" || h.sends == nil {
 			return
 		}
+		ctx, cancel := ledgerContext(ctx)
+		defer cancel()
 		if err := h.sends.Release(ctx, userNpub, req.SendID); err != nil {
 			h.logger.Warn("Failed to release a send id", zap.Error(err))
 		}
@@ -255,6 +261,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 			Email:     r.Email,
 			Success:   r.Success,
 			Encrypted: r.Encrypted,
+			Unknown:   r.Unknown,
 			Error:     r.Error,
 		})
 	}
@@ -267,7 +274,10 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 	if !result.Success {
 		release()
 	} else if req.SendID != "" && h.sends != nil {
-		// If this fails the id stays pending, and is still not sent again.
+		// If this fails the id stays pending, later unknown, and is still not
+		// sent again.
+		ctx, cancel := ledgerContext(ctx)
+		defer cancel()
 		if answer, err := json.Marshal(resp); err != nil {
 			h.logger.Error("Failed to encode a send result", zap.Error(err))
 		} else if err := h.sends.Finish(ctx, userNpub, req.SendID, answer); err != nil {
@@ -296,10 +306,20 @@ func undeliveredText(e *transport.DeliveryError) string {
 // sendTime bounds one send, attachments included.
 const sendTime = 5 * time.Minute
 
+// sendLost is when a send without an answer cannot be running any more: its
+// server was stopped, and nobody will ever say what became of it.
+const sendLost = sendTime + time.Minute
+
+// ledgerContext is for recording how a send ended. The time of the send itself
+// may be over by then, and the record matters most in that case.
+func ledgerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+
 // SendLedger remembers sent messages by the id the page gave them.
 type SendLedger interface {
 	Claim(ctx context.Context, mailbox, id string) (bool, error)
-	State(ctx context.Context, mailbox, id string) (answer []byte, pending bool, err error)
+	State(ctx context.Context, mailbox, id string) (answer []byte, began time.Time, err error)
 	Finish(ctx context.Context, mailbox, id string, answer []byte) error
 	Release(ctx context.Context, mailbox, id string) error
 }
@@ -325,8 +345,9 @@ func (h *EmailHandler) answerRepeat(w http.ResponseWriter, r *http.Request, user
 }
 
 // SendStateV2 handles GET /api/v2/email/send/{id}: what became of a send whose
-// answer did not arrive. "state" is "sent" (with the result), "pending" or
-// "none": it never arrived, or failed, and may be tried again.
+// answer did not arrive. "state" is "sent" (with the result), "pending",
+// "unknown" (its server was stopped, nobody can say) or "none": it never
+// arrived, or failed, and may be tried again.
 func (h *EmailHandler) SendStateV2(w http.ResponseWriter, r *http.Request) {
 	userNpub := getUserID(r.Context())
 	if userNpub == "" {
@@ -338,12 +359,14 @@ func (h *EmailHandler) SendStateV2(w http.ResponseWriter, r *http.Request) {
 		errors.NotFound("RESOURCE_NOT_FOUND", "not found").WriteResponse(w)
 		return
 	}
-	answer, pending, err := h.sends.State(r.Context(), userNpub, id)
+	answer, began, err := h.sends.State(r.Context(), userNpub, id)
 	switch {
 	case err != nil:
 		h.logger.Error("Failed to read a send", zap.Error(err))
 		errors.InternalError("INTERNAL_ERROR", "failed to look up the message").WriteResponse(w)
-	case pending:
+	case !began.IsZero() && time.Since(began) > sendLost:
+		h.respondJSON(w, http.StatusOK, map[string]any{"state": "unknown"})
+	case !began.IsZero():
 		h.respondJSON(w, http.StatusOK, map[string]any{"state": "pending"})
 	case answer == nil:
 		h.respondJSON(w, http.StatusOK, map[string]any{"state": "none"})

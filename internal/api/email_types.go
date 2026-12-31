@@ -139,6 +139,10 @@ type RecipientSendResult struct {
 	// Encrypted indicates if the message to this recipient was encrypted
 	Encrypted bool `json:"encrypted"`
 
+	// Unknown: the recipient's server had the message but never confirmed it. It
+	// may have arrived, so it must not be sent again unasked.
+	Unknown bool `json:"unknown,omitempty"`
+
 	// Error message if this recipient failed
 	Error string `json:"error,omitempty"`
 }
