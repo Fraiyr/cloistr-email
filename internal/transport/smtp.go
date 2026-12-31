@@ -10,6 +10,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/smtp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ type SMTPTransport struct {
 	// Replaced in tests.
 	resolveMX func(ctx context.Context, domain string) ([]string, error)
 	tlsPolicy func(ctx context.Context, domain string) *stsPolicy
-	toHost    func(ctx context.Context, addr string, rule tlsRule, from string, to []string, message []byte) error
+	toHost    func(ctx context.Context, addr string, rule hostRule, from string, to []string, message []byte) error
 }
 
 // DKIMProvider resolves the DKIM signer for a domain, or nil if none is
@@ -601,7 +602,7 @@ func (t *SMTPTransport) sendViaSMTP(ctx context.Context, from string, to []strin
 
 	t.logger.Debug("Connecting to SMTP server", zap.String("addr", addr))
 
-	client, err := t.connect(ctx, addr, t.config.Host)
+	client, err := t.connect(ctx, addr, t.config.Host, true)
 	if err != nil {
 		return err
 	}
@@ -838,7 +839,7 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain string, encrypt
 		var err error
 		if policy.allows(host) {
 			hostCtx, cancel := shareOfTime(ctx, len(mxHosts)-i)
-			err = t.toHost(hostCtx, fmt.Sprintf("%s:25", host), tlsRule{verified: policy != nil, noFallback: encrypted}, from, to, message)
+			err = t.toHost(hostCtx, fmt.Sprintf("%s:25", host), hostRule{ours: t.isOurs(domain, host), verified: policy != nil, noFallback: encrypted}, from, to, message)
 			cancel()
 		} else {
 			metrics.OutboundTLSTotal.WithLabelValues("refused").Inc()
@@ -869,6 +870,16 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain string, encrypt
 			zap.Int("recipients", len(to)))
 	}
 	return append(missed, open...)
+}
+
+// isOurs reports whether mail to domain at host stays with us: a domain the
+// operator configured, or the mail server's own name, which the domains of our
+// customers point to.
+func (t *SMTPTransport) isOurs(domain, host string) bool {
+	if own := t.config.LocalName; own != "localhost" && strings.EqualFold(strings.TrimSuffix(host, "."), own) {
+		return true
+	}
+	return slices.ContainsFunc(t.config.LocalDomains, func(d string) bool { return strings.EqualFold(d, domain) })
 }
 
 // sendHybrid delivers to local domains directly, others via relay
@@ -914,11 +925,11 @@ func (t *SMTPTransport) sendHybrid(ctx context.Context, encrypted bool, from str
 // still better than plain text. Only a domain that publishes a policy is held
 // to a verified certificate. When encrypting fails, one new connection without
 // it is tried, unless the policy or the message forbids that.
-func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, rule tlsRule, from string, to []string, message []byte) error {
+func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, rule hostRule, from string, to []string, message []byte) error {
 	t.logger.Debug("Connecting to SMTP host", zap.String("addr", addr))
 
 	host := strings.Split(addr, ":")[0]
-	client, err := t.connect(ctx, addr, host)
+	client, err := t.connect(ctx, addr, host, rule.ours)
 	if err != nil {
 		return err
 	}
@@ -928,7 +939,7 @@ func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, rule tlsRul
 	if errors.Is(err, errTLS) && !rule.verified && !rule.noFallback {
 		t.logger.Info("Encrypting failed, sending without", zap.String("mx", host), zap.Error(err))
 		_ = client.Close()
-		plain, err := t.connect(ctx, addr, host)
+		plain, err := t.connect(ctx, addr, host, rule.ours)
 		if err != nil {
 			return err
 		}
@@ -944,9 +955,14 @@ func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, rule tlsRul
 }
 
 // connect opens an SMTP conversation that ends when the time of ctx is over,
-// however silent the server is.
-func (t *SMTPTransport) connect(ctx context.Context, addr, host string) (*smtp.Client, error) {
+// however silent the server is. A server that is not ours is named by the
+// recipient's domain, so by a stranger, and must have a public address:
+// otherwise that domain could make us talk to machines inside our network.
+func (t *SMTPTransport) connect(ctx context.Context, addr, host string, ours bool) (*smtp.Client, error) {
 	dialer := &net.Dialer{Timeout: t.config.Timeout}
+	if !ours {
+		dialer.Control = encryption.PublicOnly
+	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect: %w", err)

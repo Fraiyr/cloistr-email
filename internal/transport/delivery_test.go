@@ -27,7 +27,7 @@ func directTo(t *testing.T, mx map[string][]string, answers map[string]error) (*
 		}
 		return nil, fmt.Errorf("failed to resolve MX: %w", &net.DNSError{IsNotFound: true})
 	}
-	tr.toHost = func(_ context.Context, addr string, _ tlsRule, _ string, to []string, _ []byte) error {
+	tr.toHost = func(_ context.Context, addr string, _ hostRule, _ string, to []string, _ []byte) error {
 		if err := answers[strings.TrimSuffix(addr, ":25")]; err != nil {
 			return fmt.Errorf("RCPT TO failed: %w", err)
 		}

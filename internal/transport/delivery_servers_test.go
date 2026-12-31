@@ -151,7 +151,8 @@ func sendTo(t *testing.T, limit time.Duration, mx map[string][]*fakeMX, to ...st
 		return hosts, nil
 	}
 	tr.tlsPolicy = func(context.Context, string) *stsPolicy { return nil }
-	tr.toHost = func(ctx context.Context, addr string, rule tlsRule, from string, to []string, m []byte) error {
+	tr.toHost = func(ctx context.Context, addr string, rule hostRule, from string, to []string, m []byte) error {
+		rule.ours = true // they are on this machine
 		return tr.sendToHost(ctx, strings.TrimSuffix(addr, ":25"), rule, from, to, m)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
