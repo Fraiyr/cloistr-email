@@ -16,6 +16,8 @@ export interface ComposeDraft {
   encryptionMode: EncryptionMode
   showCc: boolean
   savedAt: number
+  /** The server's copy, once there is one. With every field empty it stands for the whole draft. */
+  serverId?: string
 }
 
 /**
@@ -79,6 +81,9 @@ function store(name: 'local' | 'session'): Storage | undefined {
  * mounts before the account is known cannot show another account's draft.
  */
 let currentOwner: string | null = null
+
+/** Whose drafts this page saves right now. */
+export const draftsOwner = () => currentOwner
 
 /** Drafts are stored per account: another account's stay out of reach. */
 const slot = (key: string, owner: string) => `${key}@${owner}`

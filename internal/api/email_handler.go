@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
@@ -31,6 +32,9 @@ import (
 type EmailHandler struct {
 	emailSvc *email.Service
 	logger   *zap.Logger
+
+	// sends is nil in tests that do not need it.
+	sends SendLedger
 }
 
 // NewEmailHandler creates a new email handler
@@ -144,14 +148,45 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		Attachments:      attachments,
 	}
 
+	// Once begun, a send is finished even when the page goes away or nginx
+	// gives up: the message may be out already.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), sendTime)
+	defer cancel()
+	if req.SendID != "" && h.sends != nil {
+		if !isValidUUID(req.SendID) {
+			errors.BadRequest("VALIDATION_FAILED", "send_id must be a UUID").WriteResponse(w)
+			return
+		}
+		claimed, err := h.sends.Claim(ctx, userNpub, req.SendID)
+		if err != nil {
+			h.logger.Error("Not sending: cannot tell whether this message went out before", zap.Error(err))
+			errors.New("SEND_UNAVAILABLE", "Your message was not sent. Please try again in a moment.", http.StatusServiceUnavailable).WriteResponse(w)
+			return
+		}
+		if !claimed {
+			h.answerRepeat(w, r, userNpub, req.SendID)
+			return
+		}
+	}
+	release := func() {
+		if req.SendID == "" || h.sends == nil {
+			return
+		}
+		if err := h.sends.Release(ctx, userNpub, req.SendID); err != nil {
+			h.logger.Warn("Failed to release a send id", zap.Error(err))
+		}
+	}
+
 	// Send the email
-	result, err := h.emailSvc.Send(r.Context(), sendReq)
+	result, err := h.emailSvc.Send(ctx, sendReq)
 	if err != nil {
+		release()
 		h.logger.Error("Failed to send email", zap.Error(err))
 		// Sender-eligibility failures are CLIENT errors (the user needs to
 		// register/verify their @cloistr.xyz address or is sending from an
 		// address they don't own) — return 4xx, not 500.
 		var rateLimited *email.RateLimitError
+		var undelivered *transport.DeliveryError
 		switch {
 		case stderrors.Is(err, identity.ErrNoUnifiedAddress),
 			stderrors.Is(err, identity.ErrAddressNotVerified):
@@ -185,6 +220,8 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		// believing it went out.
 		case stderrors.Is(err, transport.ErrServerEncryption):
 			errors.New("SERVER_ENCRYPTION_FAILED", "encryption failed, so the message was NOT sent; reconnect your signer or send without encryption", http.StatusUnprocessableEntity).WriteResponse(w)
+		case stderrors.As(err, &undelivered):
+			errors.New("DELIVERY_FAILED", undeliveredText(undelivered), http.StatusUnprocessableEntity).WriteResponse(w)
 		case stderrors.Is(err, email.ErrInvalidUploadAuth):
 			errors.BadRequest("INVALID_UPLOAD_AUTH", err.Error()).WriteResponse(w)
 		// Rate limits are transient: 429 + Retry-After so clients back off
@@ -227,7 +264,92 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		zap.String("message_id", result.MessageID),
 		zap.Int("recipients", len(req.To)))
 
+	if !result.Success {
+		release()
+	} else if req.SendID != "" && h.sends != nil {
+		// If this fails the id stays pending, and is still not sent again.
+		if answer, err := json.Marshal(resp); err != nil {
+			h.logger.Error("Failed to encode a send result", zap.Error(err))
+		} else if err := h.sends.Finish(ctx, userNpub, req.SendID, answer); err != nil {
+			h.logger.Error("Failed to record a send", zap.Error(err))
+		}
+	}
 	h.respondJSON(w, http.StatusOK, resp)
+}
+
+// undeliveredText says in plain words that nobody got the message, and why.
+func undeliveredText(e *transport.DeliveryError) string {
+	var b strings.Builder
+	b.WriteString("Your message was not sent.")
+	anyLater := false
+	for _, r := range e.Recipients {
+		reason, later := transport.Reason(r.Err)
+		anyLater = anyLater || later
+		fmt.Fprintf(&b, " %s: %s.", r.Address, strings.TrimRight(reason, "."))
+	}
+	if anyLater {
+		b.WriteString(" Try again in about 15 minutes.")
+	}
+	return b.String()
+}
+
+// sendTime bounds one send, attachments included.
+const sendTime = 5 * time.Minute
+
+// SendLedger remembers sent messages by the id the page gave them.
+type SendLedger interface {
+	Claim(ctx context.Context, mailbox, id string) (bool, error)
+	State(ctx context.Context, mailbox, id string) (answer []byte, pending bool, err error)
+	Finish(ctx context.Context, mailbox, id string, answer []byte) error
+	Release(ctx context.Context, mailbox, id string) error
+}
+
+// WithSendLedger makes a repeated send answer with the first result.
+func (h *EmailHandler) WithSendLedger(l SendLedger) *EmailHandler {
+	h.sends = l
+	return h
+}
+
+// answerRepeat answers a send whose id is taken: with the first result, or that
+// it is still under way.
+func (h *EmailHandler) answerRepeat(w http.ResponseWriter, r *http.Request, userNpub, id string) {
+	answer, _, err := h.sends.State(r.Context(), userNpub, id)
+	if err != nil {
+		h.logger.Error("Failed to read a send", zap.Error(err))
+	}
+	if answer == nil {
+		errors.New("SEND_IN_PROGRESS", "This message is already being sent.", http.StatusConflict).WriteResponse(w)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, json.RawMessage(answer))
+}
+
+// SendStateV2 handles GET /api/v2/email/send/{id}: what became of a send whose
+// answer did not arrive. "state" is "sent" (with the result), "pending" or
+// "none": it never arrived, or failed, and may be tried again.
+func (h *EmailHandler) SendStateV2(w http.ResponseWriter, r *http.Request) {
+	userNpub := getUserID(r.Context())
+	if userNpub == "" {
+		errors.Unauthorized("AUTH_REQUIRED", "not authenticated").WriteResponse(w)
+		return
+	}
+	id := mux.Vars(r)["id"]
+	if !isValidUUID(id) || h.sends == nil {
+		errors.NotFound("RESOURCE_NOT_FOUND", "not found").WriteResponse(w)
+		return
+	}
+	answer, pending, err := h.sends.State(r.Context(), userNpub, id)
+	switch {
+	case err != nil:
+		h.logger.Error("Failed to read a send", zap.Error(err))
+		errors.InternalError("INTERNAL_ERROR", "failed to look up the message").WriteResponse(w)
+	case pending:
+		h.respondJSON(w, http.StatusOK, map[string]any{"state": "pending"})
+	case answer == nil:
+		h.respondJSON(w, http.StatusOK, map[string]any{"state": "none"})
+	default:
+		h.respondJSON(w, http.StatusOK, map[string]any{"state": "sent", "result": json.RawMessage(answer)})
+	}
 }
 
 // GetEmailV2 retrieves an email with decryption handling
@@ -249,13 +371,23 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 
 	// ?peek=1 reads without marking read (the Inbox opening protected
 	// subjects). Opening a message marks it read.
+	if !isValidUUID(emailID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "email not found").WriteResponse(w)
+		return
+	}
+
 	fetch := h.emailSvc.GetEmail
 	if r.URL.Query().Get("peek") == "1" {
 		fetch = h.emailSvc.PeekEmail
 	}
 	result, err := fetch(r.Context(), userNpub, emailID)
+	if err != nil && !stderrors.Is(err, email.ErrEmailNotFound) {
+		// Not "not found": the page would take the message for deleted.
+		h.logger.Error("Failed to get email", zap.Error(err), zap.String("email_id", emailID))
+		errors.InternalError("INTERNAL_ERROR", "failed to get email").WriteResponse(w)
+		return
+	}
 	if err != nil {
-		h.logger.Warn("Failed to get email", zap.Error(err), zap.String("email_id", emailID))
 		errors.NotFound("RESOURCE_NOT_FOUND", "email not found").WriteResponse(w)
 		return
 	}

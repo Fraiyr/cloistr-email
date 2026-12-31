@@ -260,6 +260,8 @@ export interface SignedNostrEvent {
 }
 
 export interface SendEmailRequest {
+  /** The same for every attempt at one message: the server sends it once. */
+  send_id?: string
   to: string[]
   cc?: string[]
   bcc?: string[]
@@ -401,7 +403,10 @@ export const emailAPI = {
 
   // Backend v2 send route is POST /api/v2/email/send (prefix is /email,
   // singular). Posting to /emails hit no route → 404.
+  // Use lib/send-once.ts, which finds out what happened when no answer arrives.
   send: (data: SendEmailRequest) => apiV2.post<SendEmailResponse>('/email/send', data),
+  sendState: (id: string) =>
+    apiV2.get<{ state: 'sent' | 'pending' | 'none'; result?: SendEmailResponse }>(`/email/send/${encodeURIComponent(id)}`),
 
   // Server-side drafts. An encrypted draft's body is a client envelope sealed
   // to the sender (see lib/server-draft.ts); the server refuses plaintext.
@@ -520,8 +525,8 @@ export const keyAPI = {
 
 // NOTE: the former `authAPI` export was REMOVED 2026-08-17. It defined five
 // endpoints — /auth/nip46/start, /auth/nip46/verify, /auth/nip46/connect,
-// /auth/nip07/verify, /auth/session — of which the backend registers only
-// /auth/nip46/verify. It had no callers anywhere in the app: real auth goes
+// /auth/nip07/verify, /auth/session — of which the backend registers none.
+// It had no callers anywhere in the app: real auth goes
 // through BackendAuthProvider (/auth/challenge, /auth/verify, /auth/token-info)
 // in @cloistr/ui. Dead code that reads like the auth path is worse than none:
 // it was the first place investigation landed when SSO appeared to fail

@@ -64,6 +64,9 @@ export function useLoginWithSigner() {
       tags: [
         ['challenge', challenge],
         ['nonce', nonce],
+        // Which address this signature is for, so that it is good nowhere else.
+        ['u', new URL(`${API_BASE}/auth/verify`, window.location.origin).href],
+        ['method', 'POST'],
       ],
       content: JSON.stringify({ challenge, nonce }),
       pubkey,

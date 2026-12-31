@@ -128,6 +128,29 @@ describe('somebody else signs in from another tab', () => {
     expect(visible(bodyBox())).toBe(false)
   })
 
+  it('a message being written survives a sign-out in another app, in this tab only', async () => {
+    const { view } = await writing()
+    localStorage.removeItem('access_token')
+    localStorage.removeItem('user_pubkey')
+    view.unmount() // the shared sign-in shows the login page
+    expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('alice private words')
+    claimDrafts(ALICE)
+    expect(loadDraft('email_draft_compose')?.body).toBe('alice private words')
+    claimDrafts(BOB)
+    expect(JSON.stringify(Object.assign({}, sessionStorage))).not.toContain('alice private words')
+  })
+
+  it('signing out here keeps nothing', async () => {
+    const { view } = await writing()
+    provider.logout.mockImplementationOnce(() => {
+      localStorage.removeItem('access_token')
+      localStorage.removeItem('user_pubkey')
+    })
+    act(() => provider.onLogout())
+    view.unmount()
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain('alice private words')
+  })
+
   it('mail loaded for the first person is gone when another signs in without a reload', async () => {
     signIn(ALICE)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
