@@ -58,6 +58,18 @@ describe('a message that did not arrive', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   })
 
+  it('perhaps: says that it may have arrived, and never offers to try again', async () => {
+    const error = 'their mail server did not confirm it. It may have arrived. Ask before you send it again'
+    send.mockResolvedValue({ data: { status: 'sent', recipient_results: [{ email: 'bob@a.test', success: false, unknown: true, encrypted: false, error }] } })
+    await write()
+    await screen.findByText('the inbox')
+    const notice = screen.getByRole('alert').textContent
+    expect(notice).toContain('could not confirm')
+    expect(notice).toContain(`bob@a.test: ${error}`)
+    expect(notice).not.toContain('did not reach')
+    expect(notice).not.toContain('try them again')
+  })
+
   it('for nobody: stays here with the text and the reason', async () => {
     const config = { headers: new AxiosHeaders() }
     const message = 'Your message was not sent. bob@a.test: their mail server asked us to try again later. Try again in about 15 minutes.'

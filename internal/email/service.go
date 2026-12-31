@@ -89,6 +89,7 @@ type RecipientSendResult struct {
 	Email     string
 	Success   bool
 	Encrypted bool
+	Unknown   bool // not confirmed: it may have arrived
 	Error     string
 }
 
@@ -356,7 +357,13 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	}
 
 	// 5. Send via transport manager
-	deliveryResult, err := s.transportMgr.Send(ctx, msg)
+	// The last fifth of the time is for keeping the Sent copy.
+	deliverCtx, cancel := ctx, context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		deliverCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)*4/5)
+	}
+	deliveryResult, err := s.transportMgr.Send(deliverCtx, msg)
+	cancel()
 	if err != nil {
 		// Record failure metrics
 		metrics.EmailsSentTotal.WithLabelValues("smtp", "false", "failure").Inc()
@@ -373,6 +380,7 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 			Email:     r.Address,
 			Success:   r.Success,
 			Encrypted: r.Encrypted,
+			Unknown:   r.Unknown,
 		}
 		if r.Error != nil {
 			var later bool

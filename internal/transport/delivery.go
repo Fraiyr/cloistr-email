@@ -1,11 +1,14 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/smtp"
 	"net/textproto"
 	"strings"
+	"time"
 )
 
 // NotDelivered is one recipient a message did not reach.
@@ -30,7 +33,107 @@ func (e *DeliveryError) Error() string {
 var (
 	errBadAddress   = errors.New("not an email address")
 	errNoMailServer = errors.New("no mail server for this domain")
+	// errRefusedAddress: the server refused this recipient, not the message.
+	errRefusedAddress = errors.New("recipient refused")
+
+	// ErrNotKnown: the server had the whole message and never said whether it
+	// took it. Neither another server nor a later try may be used: the recipient
+	// could get it twice.
+	ErrNotKnown = errors.New("the mail server did not confirm the message")
 )
+
+// maxConversation limits an SMTP conversation whose caller set no time limit.
+const maxConversation = 5 * time.Minute
+
+// shareOfTime gives the first of n tasks its share of the time left in ctx.
+func shareOfTime(ctx context.Context, n int) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok || n < 2 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(n))
+}
+
+// failures says which of the recipients err, from submit, is about.
+func failures(to []string, err error) []NotDelivered {
+	var some *DeliveryError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &some):
+		return some.Recipients
+	default:
+		return notDelivered(to, err)
+	}
+}
+
+// final reports whether another server of the same domain must not be tried.
+func final(err error) bool {
+	var answer *textproto.Error
+	return errors.Is(err, ErrNotKnown) ||
+		errors.Is(err, errRefusedAddress) && errors.As(err, &answer) && answer.Code >= 500
+}
+
+// submit hands over one message. A refused address does not stop the mail for
+// the others: a *DeliveryError names who was not reached, and everybody else
+// was. Any other error is about all of them.
+func submit(client *smtp.Client, from string, to []string, message []byte) error {
+	if err := client.Mail(from); err != nil {
+		return fmt.Errorf("MAIL FROM failed: %w", err)
+	}
+
+	var accepted []string
+	var refused []NotDelivered
+	for _, recipient := range to {
+		err := client.Rcpt(recipient)
+		var answer *textproto.Error
+		switch {
+		case err == nil:
+			accepted = append(accepted, recipient)
+		case errors.As(err, &answer):
+			refused = append(refused, NotDelivered{Address: recipient, Err: fmt.Errorf("%w: %w", errRefusedAddress, err)})
+		default:
+			return fmt.Errorf("RCPT TO failed: %w", err)
+		}
+	}
+	if len(accepted) > 0 {
+		if err := submitData(client, message); err != nil {
+			refused = append(refused, notDelivered(accepted, err)...)
+		}
+	}
+	if len(refused) > 0 {
+		return &DeliveryError{Recipients: refused}
+	}
+	return nil
+}
+
+func submitData(client *smtp.Client, message []byte) error {
+	wc, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("DATA command failed: %w", err)
+	}
+	if _, err := wc.Write(message); err != nil {
+		// Not closed: that would send the final dot. The caller hangs up, and a
+		// server without the dot does not have the message.
+		return fmt.Errorf("failed to write message: %w", err)
+	}
+
+	// Close sends the final dot and waits for the answer. From here on the
+	// server may have the message, and only its answer can say that it does not.
+	err = wc.Close()
+	var answer *textproto.Error
+	switch {
+	case err == nil:
+	case errors.As(err, &answer) && answer.Code >= 400 && answer.Code < 600:
+		return fmt.Errorf("message refused: %w", err)
+	case errors.As(err, &answer) && answer.Code >= 200 && answer.Code < 300:
+		// Accepted, with another code than 250.
+	default:
+		return fmt.Errorf("%w: %v", ErrNotKnown, err)
+	}
+	_ = client.Quit()
+	return nil
+}
 
 func notDelivered(to []string, err error) []NotDelivered {
 	out := make([]NotDelivered, len(to))
@@ -46,13 +149,15 @@ func Reason(err error) (text string, later bool) {
 	var answer *textproto.Error
 	var dns *net.DNSError
 	switch {
+	case errors.Is(err, ErrNotKnown):
+		return "their mail server did not confirm it. It may have arrived. Ask before you send it again", false
 	case errors.Is(err, errBadAddress):
 		return "this is not an email address", false
 	case errors.As(err, &answer) && answer.Code >= 500:
 		return "their mail server refused it: " + oneLine(answer.Msg), false
 	case errors.As(err, &answer):
 		return "their mail server asked us to try again later", true
-	case errors.As(err, &dns) && dns.IsNotFound:
+	case errors.Is(err, errNoMailServer), errors.As(err, &dns) && dns.IsNotFound:
 		return "no mail server was found for this address", false
 	default:
 		return "their mail server could not be reached", true

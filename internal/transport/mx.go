@@ -81,22 +81,18 @@ func (r *MXResolver) Resolve(ctx context.Context, domain string) ([]string, erro
 	var mxRecords []*net.MX
 	var err error
 
-	if r.resolver != nil {
-		mxRecords, err = r.resolver.LookupMX(ctx, domain)
-	} else {
-		mxRecords, err = net.LookupMX(domain)
+	resolver := r.resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
 	}
+	mxRecords, err = resolver.LookupMX(ctx, domain)
 
 	if err != nil {
 		// If no MX records, fall back to A/AAAA record (RFC 5321)
 		if dnsErr, ok := err.(*net.DNSError); ok && dnsErr.IsNotFound {
 			// Try to resolve the domain directly as a host
 			var addrs []string
-			if r.resolver != nil {
-				addrs, err = r.resolver.LookupHost(ctx, domain)
-			} else {
-				addrs, err = net.LookupHost(domain)
-			}
+			addrs, err = resolver.LookupHost(ctx, domain)
 			if err == nil && len(addrs) > 0 {
 				return []string{domain}, nil
 			}
@@ -147,11 +143,13 @@ func mxRecordsToHosts(records []*net.MX) []string {
 		return sorted[i].Pref < sorted[j].Pref
 	})
 
-	hosts := make([]string, len(sorted))
-	for i, mx := range sorted {
-		// Remove trailing dot from hostname
-		host := strings.TrimSuffix(mx.Host, ".")
-		hosts[i] = host
+	hosts := make([]string, 0, len(sorted))
+	for _, mx := range sorted {
+		// Remove trailing dot from hostname. Nothing is left of a null MX (RFC
+		// 7505): the domain takes no mail, and "" would mean this machine.
+		if host := strings.TrimSuffix(mx.Host, "."); host != "" {
+			hosts = append(hosts, host)
+		}
 	}
 
 	return hosts
