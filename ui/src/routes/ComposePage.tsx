@@ -30,7 +30,7 @@ import { cachedProtectedSubject } from '../lib/protected-headers'
 import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraftContent } from '../lib/draft-autosave'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
-import { onLeaveAccount } from '../lib/page-account'
+import { onLeaveAccount, signedInAccount } from '../lib/page-account'
 import { readSignature } from '../lib/account-prefs'
 import { contentDigest, sendOnce } from '../lib/send-once'
 import { reportUnsent, type Unsent } from '../lib/unsent'
@@ -366,14 +366,23 @@ export default function ComposePage() {
   const savedText = useRef<string | null>(null)
   const writtenNow = useRef(written)
   writtenNow.current = written
-  const saveNow = useRef(() => {})
-  saveNow.current = () => {
+  const saveNow = useRef((_signedOut?: boolean) => {})
+  saveNow.current = (signedOut = false) => {
     const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
     if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft) && onServer.current !== written) {
-      saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
+      saveDraft(draftKey, draft, { sensitive: signedOut || treatEncrypted || encryptionMode !== 'none' })
     }
   }
-  useEffect(() => onLeaveAccount(() => saveNow.current()), [])
+  useEffect(() => {
+    const off = onLeaveAccount(() => saveNow.current())
+    return () => {
+      off()
+      // Signed out from another app: the page is taken away with the message on
+      // it. Keep that in this tab only; a sign-out leaves nothing on disk. (A
+      // sign-out here has given up the drafts already, so nothing is saved.)
+      if (!signedInAccount()) saveNow.current(true)
+    }
+  }, [])
 
   const unsent = useRef<() => Unsent>(() => 'none')
   unsent.current = () => {
@@ -519,7 +528,7 @@ export default function ComposePage() {
       // Each saved draft is a message of its own.
       return sendOnce(draftParam ? `${draftKey}:${draftParam}` : draftKey, content, () => buildSend(mode))
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       clearDraft(draftKey)
       // The draft is now a sent message; hard-delete the server draft copy
       // (DELETE /email/drafts/{id}) rather than moving it to Trash.
@@ -527,7 +536,9 @@ export default function ComposePage() {
         emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
         serverDraftId.current = null
       }
-      navigate('/inbox')
+      const missed = (result.recipient_results ?? []).filter((r) => !r.success)
+      // Not a failed send: whoever got it must not get it twice.
+      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error })) } } : undefined)
     },
   })
   // The button says "Sending..." at once; a slow send says that it is alive.

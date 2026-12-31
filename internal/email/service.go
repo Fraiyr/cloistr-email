@@ -375,7 +375,10 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 			Encrypted: r.Encrypted,
 		}
 		if r.Error != nil {
-			rr.Error = r.Error.Error()
+			var later bool
+			if rr.Error, later = transport.Reason(r.Error); later {
+				rr.Error += "; sending it again later may work"
+			}
 		}
 		result.Recipients = append(result.Recipients, rr)
 	}
