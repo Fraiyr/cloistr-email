@@ -5,12 +5,15 @@ RUN apk add --no-cache git gcc musl-dev
 
 WORKDIR /app
 
-COPY go.mod go.sum ./
-RUN go mod download
-
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-s -w" -o cloistr-email ./cmd/email/main.go
+# The CI builder (kaniko) stores what every RUN leaves behind, also in stages
+# that are thrown away. So the Go build cache and the downloaded modules are
+# deleted in the same RUN.
+RUN export GOCACHE=/tmp/go-build && \
+    go mod download && \
+    CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-s -w" -o cloistr-email ./cmd/email/main.go && \
+    rm -rf "$GOCACHE" "$(go env GOMODCACHE)"
 
 # Runtime stage
 FROM alpine:latest
