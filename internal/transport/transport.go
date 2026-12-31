@@ -81,6 +81,9 @@ type Attachment struct {
 	Data        []byte // raw bytes (delivered base64-encoded)
 }
 
+// encrypted reports whether the sender chose encryption for this message.
+func (m *Message) encrypted() bool { return m.EncryptionRequested || m.IsPreEncrypted }
+
 // DeliveryResult contains the result of a send operation
 type DeliveryResult struct {
 	// Success indicates if the message was accepted for delivery
