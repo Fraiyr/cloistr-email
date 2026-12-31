@@ -8,7 +8,7 @@ http://localhost:8080/api/v1
 
 ## Authentication
 
-All endpoints except `/auth/nip46/*` require a valid session token.
+All endpoints except `/auth/challenge` and `/auth/verify` require a valid session token.
 
 Pass token in the `Authorization` header:
 
@@ -41,72 +41,14 @@ All responses are JSON.
 
 ## Authentication Endpoints
 
-### POST /auth/nip46/challenge
+### GET /auth/challenge
 
-Initiate NIP-46 authentication.
+Returns `{"challenge": "...", "nonce": "..."}`, valid once and for five minutes.
 
-**Request:**
-```json
-{}
-```
+### POST /auth/verify
 
-**Response (200 OK):**
-```json
-{
-  "status": "ok",
-  "data": {
-    "challenge_id": "uuid",
-    "challenge": "challenge-string",
-    "expires_at": "2026-01-17T10:30:00Z"
-  }
-}
-```
-
-**Flow:**
-1. Client calls this endpoint
-2. Receives challenge ID and challenge content
-3. Sends challenge to nsecbunker (user's signer) for signing
-4. User approves signing request
-5. Client receives signed event from nsecbunker
-6. Client calls `/auth/nip46/verify` with the signature
-
-### POST /auth/nip46/verify
-
-Verify NIP-46 signature and create session.
-
-**Request:**
-```json
-{
-  "challenge_id": "uuid",
-  "pubkey": "npub1...",
-  "signature": "signed-event-json"
-}
-```
-
-**Response (200 OK):**
-```json
-{
-  "status": "ok",
-  "data": {
-    "session_id": "uuid",
-    "token": "session-token",
-    "user": {
-      "npub": "npub1...",
-      "email": "user@cloistr.xyz"
-    },
-    "expires_at": "2026-01-18T10:30:00Z"
-  }
-}
-```
-
-**Response (401 Unauthorized):**
-```json
-{
-  "status": "error",
-  "error": "invalid_signature",
-  "message": "Signature verification failed"
-}
-```
+Signs in with `{"signedEvent": {...}}`: a kind 27235 Nostr event whose content is
+`{"challenge", "nonce"}`, with the challenge as a tag too. Returns the session token.
 
 ### POST /auth/logout
 

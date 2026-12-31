@@ -30,7 +30,7 @@ import { cachedProtectedSubject } from '../lib/protected-headers'
 import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraftContent } from '../lib/draft-autosave'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
-import { onLeaveAccount } from '../lib/page-account'
+import { onLeaveAccount, signedInAccount } from '../lib/page-account'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -360,14 +360,23 @@ export default function ComposePage() {
   const written = JSON.stringify([to, cc, subject, body, encryptionMode])
   const writtenNow = useRef(written)
   writtenNow.current = written
-  const saveNow = useRef(() => {})
-  saveNow.current = () => {
+  const saveNow = useRef((_signedOut?: boolean) => {})
+  saveNow.current = (signedOut = false) => {
     const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
     if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft) && onServer.current !== written) {
-      saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
+      saveDraft(draftKey, draft, { sensitive: signedOut || treatEncrypted || encryptionMode !== 'none' })
     }
   }
-  useEffect(() => onLeaveAccount(() => saveNow.current()), [])
+  useEffect(() => {
+    const off = onLeaveAccount(() => saveNow.current())
+    return () => {
+      off()
+      // Signed out from another app: the page is taken away with the message on
+      // it. Keep that in this tab only; a sign-out leaves nothing on disk. (A
+      // sign-out here has given up the drafts already, so nothing is saved.)
+      if (!signedInAccount()) saveNow.current(true)
+    }
+  }, [])
 
   // Debounced autosave
   useEffect(() => {
