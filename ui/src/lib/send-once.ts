@@ -4,7 +4,8 @@ import { DRAFT_KEY_PREFIX, draftsOwner } from './draft-autosave'
 
 /** Nobody can say yet whether the message went out. */
 export class SendUncertainError extends Error {
-  constructor() {
+  /** serverAsked: the server itself cannot say, so asking it again is no use. */
+  constructor(readonly serverAsked = false) {
     super('We could not confirm whether your message was sent. Look in Sent before you send it again.')
     this.name = 'SendUncertainError'
   }
@@ -48,10 +49,13 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** What became of a send without an answer. Null: it did not go out. */
 async function outcome(id: string, everyMs: number, tries: number): Promise<SendEmailResponse | null> {
   let none = 0
+  let asked = false
   for (let i = 0; i < tries; i++) {
     await pause(everyMs)
     try {
       const { data } = await emailAPI.sendState(id)
+      asked = true
+      if (data.state === 'unknown') break
       if (data.state === 'sent' && data.result) return data.result
       // The request itself may still be on its way: believe the second one.
       if (data.state === 'none' && ++none > 1) return null
@@ -59,7 +63,23 @@ async function outcome(id: string, everyMs: number, tries: number): Promise<Send
       if (!isAxiosError(err)) throw err // somebody else signed in
     }
   }
-  throw new SendUncertainError()
+  throw new SendUncertainError(asked)
+}
+
+/**
+ * As outcome(). When the server cannot say, the attempt is over: the user is
+ * told to look in Sent, and the next press is a message of its own. Otherwise a
+ * send that never ends would stand in the way of every later one. When the
+ * server was not reached, the attempt stays: it will know once it answers, and
+ * a new id could send the message twice.
+ */
+async function settle(draftKey: string, id: string, everyMs: number, tries: number): Promise<SendEmailResponse | null> {
+  try {
+    return await outcome(id, everyMs, tries)
+  } catch (err) {
+    if (err instanceof SendUncertainError && err.serverAsked) saveAttempt(draftKey, null)
+    throw err
+  }
 }
 
 /** The server itself refused, so nothing went out. nginx answers without a code. */
@@ -83,7 +103,7 @@ export async function sendOnce(
   if (attempt?.open && attempt.content !== content) {
     // Changed since a try nobody answered. The server knows only the id, and
     // would answer for the earlier text.
-    const earlier = await outcome(attempt.id, everyMs, tries)
+    const earlier = await settle(draftKey, attempt.id, everyMs, tries)
     saveAttempt(draftKey, null)
     if (earlier) {
       throw new Error('An earlier version of this message was already sent; it is in Sent. Press Send again to send this version too.')
@@ -101,7 +121,7 @@ export async function sendOnce(
       saveAttempt(draftKey, { id, content, open: false })
       throw err
     }
-    result = await outcome(id, everyMs, tries)
+    result = await settle(draftKey, id, everyMs, tries)
   }
   if (!result || result.status !== 'sent') {
     saveAttempt(draftKey, { id, content, open: false })
