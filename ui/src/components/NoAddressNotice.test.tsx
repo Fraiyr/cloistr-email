@@ -31,7 +31,7 @@ describe('NoAddressNotice', () => {
   it('says what is missing and links to Me', async () => {
     await show(async () => ({ data: { has_address: false } }))
     expect(screen.getByRole('alert').textContent).toContain('You need a Cloistr address')
-    expect(new URL((screen.getByRole('link') as HTMLAnchorElement).href).hostname).toMatch(/example\.org$/)
+    expect(new URL((screen.getByRole('link') as HTMLAnchorElement).href).hostname).toBe('me.example.org')
   })
   it.each([
     ['there is one', async () => ({ data: { has_address: true } })],
