@@ -46,7 +46,7 @@ const TWO_EMAILS = [
     subject: 'First email',
     body: 'body1',
     is_encrypted: false,
-    folder: 'INBOX',
+    folder: 'archive',
     created_at: '2026-01-01T10:00:00Z',
     read_at: '2026-01-01T10:05:00Z',
   },
@@ -57,7 +57,7 @@ const TWO_EMAILS = [
     subject: 'Second email',
     body: 'body2',
     is_encrypted: false,
-    folder: 'INBOX',
+    folder: 'archive',
     created_at: '2026-01-01T11:00:00Z',
     read_at: '2026-01-01T11:05:00Z',
   },
@@ -70,7 +70,7 @@ function makeQC() {
 function renderInbox() {
   return render(
     <QueryClientProvider client={makeQC()}>
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={['/?folder=archive']}>
         <Routes>
           <Route path="/" element={<InboxPage />} />
         </Routes>

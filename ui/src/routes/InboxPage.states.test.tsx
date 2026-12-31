@@ -28,6 +28,7 @@ vi.mock('../lib/api', async (orig) => {
       ...real.emailAPI,
       list: mockList,
     },
+    threadAPI: { ...real.threadAPI, list: mockList },
   }
 })
 
@@ -55,7 +56,7 @@ function renderInbox(initialEntry = '/') {
   }
 }
 
-const EMPTY_LIST = { data: { emails: [], total: 0, page: 1, limit: 25 } }
+const EMPTY_LIST = { data: { emails: [], threads: [], total: 0, page: 1, limit: 25 } }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -80,7 +81,7 @@ describe('InboxPage states', () => {
     await screen.findByText(/No emails match your search/i)
   })
 
-  it('shows an error message when emailAPI.list rejects', async () => {
+  it('shows an error message when the list cannot be loaded', async () => {
     mockList.mockRejectedValue(new Error('500 Internal Server Error'))
     renderInbox()
     // Current text: "Error loading emails. Please try again."

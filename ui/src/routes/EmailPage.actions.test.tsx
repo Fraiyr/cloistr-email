@@ -3,8 +3,7 @@
  * EmailPage action tests:
  *   - Star calls emailAPI.star(id, true)
  *   - Archive calls emailAPI.archive(id) and navigates to /inbox
- *   - Delete uses window.confirm and calls emailAPI.delete only after confirming
- *   - Delete does NOT call emailAPI.delete when confirm is cancelled
+ *   - Delete moves to Trash at once, with Undo
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -17,6 +16,7 @@ const mockGet     = vi.hoisted(() => vi.fn())
 const mockStar    = vi.hoisted(() => vi.fn())
 const mockArchive = vi.hoisted(() => vi.fn())
 const mockDelete  = vi.hoisted(() => vi.fn())
+const mockRestore = vi.hoisted(() => vi.fn())
 
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
@@ -33,6 +33,7 @@ vi.mock('../lib/api', async (orig) => {
       star:    mockStar,
       archive: mockArchive,
       delete:  mockDelete,
+      restore: mockRestore,
     },
   }
 })
@@ -87,6 +88,7 @@ describe('EmailPage actions', () => {
     mockStar.mockResolvedValue({ data: {} })
     mockArchive.mockResolvedValue({ data: {} })
     mockDelete.mockResolvedValue({ data: {} })
+    mockRestore.mockResolvedValue({ data: {} })
   })
 
   it('Star button calls emailAPI.star(id, true) for an unstarred email', async () => {
@@ -110,25 +112,14 @@ describe('EmailPage actions', () => {
     await screen.findByText('inbox-sentinel')
   })
 
-  it('Delete calls window.confirm and calls emailAPI.delete after confirmation', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  it('Delete moves to Trash without asking, and Undo brings it back', async () => {
+    const ask = vi.spyOn(window, 'confirm')
     renderEmailPage()
     await waitForLoad()
     fireEvent.click(screen.getByRole('button', { name: /delete/i }))
-    expect(window.confirm).toHaveBeenCalledWith(
-      'Are you sure you want to delete this email?',
-    )
-    await waitFor(() =>
-      expect(mockDelete).toHaveBeenCalledWith('act1'),
-    )
-  })
-
-  it('Delete does NOT call emailAPI.delete when confirm is cancelled', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
-    renderEmailPage()
-    await waitForLoad()
-    fireEvent.click(screen.getByRole('button', { name: /delete/i }))
-    expect(window.confirm).toHaveBeenCalled()
-    expect(mockDelete).not.toHaveBeenCalled()
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('act1'))
+    expect(ask).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: /undo/i }))
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledWith('act1'))
   })
 })

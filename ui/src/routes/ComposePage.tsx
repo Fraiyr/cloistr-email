@@ -6,7 +6,6 @@ import axios from 'axios'
 import { SignerRecovery } from '@cloistr/ui/components'
 import { emailAPI, keyAPI, encryptionAPI, type SendEmailRequest, type Email, type AttachmentRequest } from '../lib/api'
 import {
-  hasNostrExtension,
   type EncryptionMode,
 } from '../lib/nostr'
 import {
@@ -114,7 +113,6 @@ export default function ComposePage() {
   const navigate = useNavigate()
 
   // Check available encryption modes
-  const hasExtension = hasNostrExtension()
   // Client mode runs on the session's signer (Cloistr signer or extension).
   const { signer: sessionSigner } = useNostrAuth()
   const cmSigner = clientModeSigner(sessionSigner)
@@ -566,7 +564,7 @@ export default function ComposePage() {
         throw new Error('Cannot encrypt: recipient public key not found')
       }
       if (!cmSigner) {
-        throw new Error('Cannot encrypt: your signer does not support NIP-44')
+        throw new Error('Cannot encrypt: your signer cannot encrypt messages')
       }
 
       // Everyone gets the same message, so it is encrypted for To AND every
@@ -864,7 +862,7 @@ export default function ComposePage() {
             Encryption
           </label>
           <div className="space-y-3">
-            <label className="flex items-start cursor-pointer">
+            <label className="flex items-start min-h-[44px] cursor-pointer">
               <input
                 type="radio"
                 name="encryption"
@@ -876,13 +874,13 @@ export default function ComposePage() {
               <div className="ml-3">
                 <span className="font-medium">No encryption</span>
                 <p className="text-sm text-cloistr-text-muted">
-                  Message sent in plaintext (standard email)
+                  Sent as ordinary email. Mail servers on the way can read it.
                 </p>
               </div>
             </label>
 
             <label
-              className={`flex items-start ${canEncrypt ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
+              className={`flex items-start min-h-[44px] ${canEncrypt ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
             >
               <input
                 type="radio"
@@ -894,16 +892,16 @@ export default function ComposePage() {
                 className="mt-1 w-4 h-4 text-cloistr-primary"
               />
               <div className="ml-3">
-                <span className="font-medium">Server-side encryption (NIP-46)</span>
+                <span className="font-medium">Encrypted by the server</span>
                 <p className="text-sm text-cloistr-text-muted">
-                  Encrypted using your bunker connection
-                  {!canEncrypt && ' - requires recipient Nostr identity'}
+                  Our server encrypts the text, not the subject. For one recipient, without attachments.
+                  {!canEncrypt && ' The recipient needs a Nostr key.'}
                 </p>
               </div>
             </label>
 
             <label
-              className={`flex items-start ${canEncrypt && hasNip44 ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
+              className={`flex items-start min-h-[44px] ${canEncrypt && hasNip44 ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
             >
               <input
                 type="radio"
@@ -916,20 +914,18 @@ export default function ComposePage() {
               />
               <div className="ml-3">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium">Client-side encryption (NIP-07)</span>
+                  <span className="font-medium">Encrypted on this device</span>
                   {hasNip44 && (
                     <span className="px-2 py-0.5 bg-cloistr-success/10 text-cloistr-success text-xs rounded">
-                      Zero-knowledge
+                      End-to-end
                     </span>
                   )}
                 </div>
                 <p className="text-sm text-cloistr-text-muted">
-                  {hasExtension || hasNip44
-                    ? hasNip44
-                      ? 'Encrypted locally - server never sees plaintext'
-                      : 'Your extension does not support NIP-44 encryption'
-                    : 'Requires browser extension with NIP-44 support'}
-                  {hasNip44 && !canEncrypt && ' - requires recipient Nostr identity'}
+                  {hasNip44
+                    ? 'Only you and the recipients can read it. Our server cannot.'
+                    : 'Your signer cannot encrypt messages.'}
+                  {hasNip44 && !canEncrypt && ' The recipient needs a Nostr key.'}
                 </p>
               </div>
             </label>
@@ -947,7 +943,7 @@ export default function ComposePage() {
             </p>
             <p className="mt-1 text-cloistr-text-muted">
               {encryptionMode === 'server'
-                ? 'Server-side encryption protects the text but not the subject: the subject travels as ordinary email that mail servers on the way can read.'
+                ? 'Encryption by the server protects the text but not the subject: the subject travels as ordinary email that mail servers on the way can read.'
                 : 'Without encryption, the subject, your text and any quoted text travel as ordinary email that mail servers on the way can read.'}
               {originalPending && ' The original message has not loaded, so Mail treats it as encrypted.'}
             </p>

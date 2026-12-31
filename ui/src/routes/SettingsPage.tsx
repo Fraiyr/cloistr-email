@@ -66,15 +66,15 @@ export default function SettingsPage() {
             <select
               value={encryptionMethod}
               onChange={(e) => setEncryptionMethod(e.target.value as EncryptionMode)}
-              className="px-3 py-2 border border-cloistr-border rounded"
+              className="min-h-[44px] max-w-full px-3 py-2 border border-cloistr-border rounded"
             >
-              <option value="none">None (plaintext)</option>
-              <option value="server">NIP-46 server-side (Recommended)</option>
-              <option value="client">NIP-07 client-side (Zero-knowledge)</option>
+              <option value="none">None (ordinary email)</option>
+              <option value="server">Encrypted by the server</option>
+              <option value="client">Encrypted on this device (end-to-end)</option>
             </select>
             {capResponse?.data && !capResponse.data.has_nip46 && encryptionMethod === 'server' && (
               <p className="mt-1 text-xs text-cloistr-warning">
-                Server-side encryption requires an active NIP-46 bunker connection.
+                For this, your signer has to be connected to our server. It is not connected now.
               </p>
             )}
             <p className="mt-1 text-xs text-cloistr-text-muted">
@@ -115,7 +115,7 @@ export default function SettingsPage() {
           </div>
           <button
             onClick={handleViewPublicKey}
-            className="px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
+            className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
           >
             View My Public Key
           </button>
@@ -127,7 +127,7 @@ export default function SettingsPage() {
           {capResponse?.data && (
             <div className="mt-3 text-sm text-cloistr-text-muted space-y-1">
               <div>
-                NIP-46 bunker:{' '}
+                Your signer’s connection to our server:{' '}
                 <span
                   className={
                     capResponse.data.has_nip46 ? 'text-cloistr-success' : 'text-cloistr-warning'
@@ -137,7 +137,7 @@ export default function SettingsPage() {
                 </span>
               </div>
               <div>
-                Can server-encrypt:{' '}
+                Our server can encrypt for you:{' '}
                 <span>{capResponse.data.can_server_encrypt ? 'Yes' : 'No'}</span>
               </div>
             </div>
@@ -148,7 +148,7 @@ export default function SettingsPage() {
           <button
             onClick={() => saveMutation.mutate()}
             disabled={saveMutation.isPending}
-            className="px-4 py-2 bg-cloistr-primary text-white rounded hover:bg-cloistr-primary-hover disabled:opacity-50"
+            className="min-h-[44px] px-4 py-2 bg-cloistr-primary text-white rounded hover:bg-cloistr-primary-hover disabled:opacity-50"
           >
             {saveMutation.isPending ? 'Saving...' : 'Save Settings'}
           </button>
@@ -161,7 +161,7 @@ export default function SettingsPage() {
               setSignature(readSignature())
               setSaveMsg(null)
             }}
-            className="px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
+            className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
           >
             Cancel
           </button>

@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { listDate } from '../lib/list-date'
-import { emailAPI, threadAPI, type Email, type EmailListResponse, type ThreadListResponse, type ThreadSummary } from '../lib/api'
+import { emailAPI, threadAPI, type Email, type EmailListResponse, type ThreadListResponse, type ThreadMessage, type ThreadSummary } from '../lib/api'
 import { parseSearchQuery, hasOperators } from '../lib/search-operators'
 import { loadFilterRules, applyFilterRules } from '../lib/filters'
 import OldEncryptNotice from '../components/OldEncryptNotice'
@@ -29,6 +29,7 @@ export default function InboxPage() {
   const labelFilter = searchParams.get('label') || ''
 
   const [searchInput, setSearchInput] = useState(search)
+  const [showTips, setShowTips] = useState(false)
   // Multi-select state
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showBulkBar, setShowBulkBar] = useState(false)
@@ -139,9 +140,19 @@ export default function InboxPage() {
   // Said once per account: deleted mail used to be hidden, not removed.
   const noticeKey = `email_trash_notice@${signedInAccount() ?? ''}`
   const [trashNotice, setTrashNotice] = useState(() => localStorage.getItem(noticeKey) === null)
+  const clearSelection = () => {
+    setSelected(new Set())
+    setShowBulkBar(false)
+  }
   const bulkMutation = useMutation({
-    mutationFn: ({ ids, action, folderArg }: { ids: string[]; action: string; folderArg?: string }) =>
-      emailAPI.bulk(ids, action, folderArg),
+    mutationFn: ({ ids, action, folderArg }: { ids: string[]; action: string; folderArg?: string }): Promise<unknown> => {
+      if (!isThreadMode) return emailAPI.bulk(ids, action, folderArg)
+      const act = { read: threadAPI.markRead, unread: threadAPI.markUnread, archive: threadAPI.archive }[action]
+      if (!act) return Promise.reject(new Error(`no such action on conversations: ${action}`))
+      return Promise.all(ids.map((id) => act(id)))
+    },
+    // Also after a failure: some conversations may have changed.
+    onError: () => queryClient.invalidateQueries({ queryKey: ['emails'] }),
     onSuccess: (_res, variables) => {
       queryClient.invalidateQueries({ queryKey: ['emails'] })
       setSelected(new Set())
@@ -152,6 +163,37 @@ export default function InboxPage() {
       if (variables.action === 'delete' && back.length > 0) setUndoIds(back)
     },
   })
+
+  // Deleting conversations: read what they hold now, ask, then delete exactly
+  // those messages. One that arrives in between is not deleted unseen. Drafts
+  // stay, as on the conversation page.
+  const planDelete = useMutation({
+    mutationFn: (threadIds: string[]) =>
+      Promise.all(
+        threadIds.map(async (threadId) => ({
+          threadId,
+          messages: (await threadAPI.peek(threadId)).data.messages.filter((m: ThreadMessage) => m.direction !== 'draft'),
+        })),
+      ),
+  })
+  const deleteThreads = useMutation({
+    mutationFn: async (plan: { threadId: string; messages: ThreadMessage[] }[]) => {
+      const going = plan.map((p) => ({ threadId: p.threadId, ids: p.messages.map((m) => m.id) })).filter((p) => p.ids.length > 0)
+      const results = await Promise.allSettled(going.map((p) => threadAPI.delete(p.threadId, p.ids)))
+      return {
+        gone: going.flatMap((p, i) => (results[i].status === 'fulfilled' ? p.ids : [])),
+        failed: results.some((r) => r.status === 'rejected'),
+      }
+    },
+    onSuccess: ({ gone }) => {
+      queryClient.invalidateQueries({ queryKey: ['emails'] })
+      planDelete.reset()
+      clearSelection()
+      if (gone.length > 0) setUndoIds(gone)
+    },
+  })
+  const planned = planDelete.data?.flatMap((p) => p.messages) ?? []
+  const plannedPeople = [...new Map(planned.map((m) => [m.from.toLowerCase(), m.from])).values()]
 
   // Trash (R6): restore, delete forever, empty Trash, hard-delete a draft.
   const restoreMutation = useMutation({
@@ -233,15 +275,17 @@ export default function InboxPage() {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault()
+    clearSelection()
     setSearchParams({ folder, search: searchInput, page: '1' })
   }
 
   const setFolder = (newFolder: Folder) => {
     setSearchParams({ folder: newFolder, page: '1' })
-    setSelected(new Set())
+    clearSelection()
   }
 
   const setPage = (newPage: number) => {
+    clearSelection() // never act on rows that are no longer shown
     setSearchParams({ folder, page: newPage.toString(), search })
   }
 
@@ -255,12 +299,12 @@ export default function InboxPage() {
     })
   }
 
+  const rowIds = isThreadMode ? threads.map((t) => t.thread_id) : emails.map((e: Email) => e.id)
   const toggleSelectAll = () => {
-    if (selected.size === emails.length) {
-      setSelected(new Set())
-      setShowBulkBar(false)
+    if (selected.size === rowIds.length) {
+      clearSelection()
     } else {
-      setSelected(new Set(emails.map((e: Email) => e.id)))
+      setSelected(new Set(rowIds))
       setShowBulkBar(true)
     }
   }
@@ -310,14 +354,15 @@ export default function InboxPage() {
         </div>
       )}
 
-      {/* Folder tabs — horizontally scrollable on mobile */}
+      {/* Folder tabs: all six fit a phone; they scroll only below that */}
       <div className="overflow-x-auto border-b">
-        <div className="flex gap-0 min-w-max">
+        <div className="flex gap-0 min-w-max w-full">
           {(['inbox', 'sent', 'drafts', 'starred', 'archive', 'trash'] as Folder[]).map((f) => (
             <button
               key={f}
               onClick={() => setFolder(f)}
-              className={`min-h-[44px] px-4 py-2 capitalize text-sm transition whitespace-nowrap ${
+              aria-current={folder === f ? 'page' : undefined}
+              className={`min-h-[44px] min-w-[44px] flex-1 sm:flex-none px-1.5 sm:px-4 py-2 capitalize text-sm transition whitespace-nowrap ${
                 folder === f
                   ? 'border-b-2 border-cloistr-primary text-cloistr-primary font-medium'
                   : 'text-cloistr-text-muted hover:text-cloistr-text hover:bg-cloistr-bg-hover'
@@ -334,9 +379,10 @@ export default function InboxPage() {
         <div className="flex gap-2">
           <input
             type="text"
+            aria-label="Search mail"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search… or use from:alice subject:hello has:attachment"
+            placeholder="Search mail"
             className="flex-1 min-w-0 px-3 py-2 border border-cloistr-border rounded-lg focus:ring-2 focus:ring-cloistr-primary focus:border-cloistr-primary text-sm"
           />
           <button
@@ -357,11 +403,23 @@ export default function InboxPage() {
               ✕
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowTips((v) => !v)}
+            aria-expanded={showTips}
+            aria-label="Search tips"
+            title="Search tips"
+            className="min-h-[44px] min-w-[44px] text-cloistr-text-muted hover:text-cloistr-text text-sm"
+          >
+            ?
+          </button>
         </div>
-        {/* Operator hint */}
-        <p className="mt-1 text-xs text-cloistr-text-muted leading-tight">
-          Operators: from: to: subject: has:attachment before:YYYY-MM-DD after:YYYY-MM-DD is:unread is:starred
-        </p>
+        {showTips && (
+          <p className="mt-1 text-xs text-cloistr-text-muted">
+            You can narrow a search with from:alice, to:bob, subject:hello, has:attachment, is:unread, is:starred,
+            after:2026-01-31 or before:2026-12-31.
+          </p>
+        )}
       </form>
 
       {/* Bulk action bar */}
@@ -399,6 +457,7 @@ export default function InboxPage() {
           >
             Archive
           </button>
+          {!isThreadMode && (
           <button
             onClick={() => handleBulk('star')}
             disabled={bulkMutation.isPending}
@@ -406,9 +465,14 @@ export default function InboxPage() {
           >
             Star
           </button>
+          )}
           <button
-            onClick={() => (Array.from(selected).some(isDraft) ? setConfirmBulkDrafts(true) : handleBulk('delete'))}
-            disabled={bulkMutation.isPending}
+            onClick={() => {
+              if (isThreadMode) planDelete.mutate(Array.from(selected))
+              else if (Array.from(selected).some(isDraft)) setConfirmBulkDrafts(true)
+              else handleBulk('delete')
+            }}
+            disabled={bulkMutation.isPending || planDelete.isPending}
             className="min-h-[44px] px-3 py-1 text-sm text-cloistr-error border border-cloistr-error/30 rounded hover:bg-cloistr-error/5 transition"
           >
             Delete
@@ -416,7 +480,7 @@ export default function InboxPage() {
             </>
           )}
           <button
-            onClick={() => { setSelected(new Set()); setShowBulkBar(false) }}
+            onClick={clearSelection}
             className="min-h-[44px] ml-auto px-3 py-1 text-sm text-cloistr-text-muted hover:text-cloistr-text"
           >
             Cancel
@@ -469,19 +533,43 @@ export default function InboxPage() {
       {/* Conversation list (Inbox only — R24) */}
       {!isLoading && isThreadMode && threads.length > 0 && (
         <div className="flex-1 overflow-y-auto">
-          <div className="px-4 py-2 border-b bg-cloistr-bg-elevated text-xs text-cloistr-text-muted">
+          <div className="flex items-center gap-2 px-4 py-2 border-b bg-cloistr-bg-elevated text-xs text-cloistr-text-muted">
+            <label className="w-11 h-11 -ml-2 -my-2 flex items-center justify-center cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selected.size === threads.length}
+                onChange={toggleSelectAll}
+                aria-label="Select all"
+                className="w-4 h-4 accent-cloistr-primary"
+              />
+            </label>
             <span>{total} conversation{total !== 1 ? 's' : ''}</span>
           </div>
           {threads.map((t: ThreadSummary) => {
             const isUnread = t.unread_count > 0
+            const isSelected = selected.has(t.thread_id)
             return (
               <div
                 key={t.thread_id}
-                className={`flex items-center gap-2 px-4 py-3 border-b transition select-none ${isUnread ? 'bg-cloistr-info/5' : ''} hover:bg-cloistr-bg-hover`}
+                className={`flex items-center gap-2 px-4 py-3 border-b transition select-none ${isUnread ? 'bg-cloistr-info/5' : ''} ${isSelected ? 'bg-cloistr-primary/10' : 'hover:bg-cloistr-bg-hover'}`}
               >
+                <button
+                  onClick={() => toggleSelect(t.thread_id)}
+                  aria-label={isSelected ? 'Deselect' : 'Select'}
+                  className="flex-shrink-0 w-11 h-11 flex items-center justify-center -ml-2 -my-1"
+                >
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    readOnly
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    className="w-4 h-4 accent-cloistr-primary pointer-events-none"
+                  />
+                </button>
                 <Link
                   to={`/conversations/${encodeURIComponent(t.thread_id)}`}
-                  className="flex-1 min-w-0 flex flex-col gap-0.5"
+                  className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center gap-0.5"
                 >
                   <div className="flex items-center gap-2 justify-between">
                     <span className={`truncate text-sm ${isUnread ? 'font-semibold' : 'font-medium'} text-cloistr-text`}>
@@ -554,13 +642,15 @@ export default function InboxPage() {
         <div className="flex-1 overflow-y-auto">
           {/* Select-all row */}
           <div className="flex items-center gap-2 px-4 py-2 border-b bg-cloistr-bg-elevated text-xs text-cloistr-text-muted">
-            <input
-              type="checkbox"
-              checked={selected.size === emails.length && emails.length > 0}
-              onChange={toggleSelectAll}
-              aria-label="Select all"
-              className="w-4 h-4 accent-cloistr-primary"
-            />
+            <label className="w-11 h-11 -ml-2 -my-2 flex items-center justify-center cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selected.size === emails.length && emails.length > 0}
+                onChange={toggleSelectAll}
+                aria-label="Select all"
+                className="w-4 h-4 accent-cloistr-primary"
+              />
+            </label>
             <span>{total} email{total !== 1 ? 's' : ''}</span>
           </div>
 
@@ -587,6 +677,8 @@ export default function InboxPage() {
                     type="checkbox"
                     checked={isSelected}
                     readOnly
+                    tabIndex={-1}
+                    aria-hidden="true"
                     className="w-4 h-4 accent-cloistr-primary pointer-events-none"
                   />
                 </button>
@@ -610,7 +702,7 @@ export default function InboxPage() {
                 {/* Clickable email row */}
                 <Link
                   to={folder === 'drafts' ? `/compose?draft=${email.id}` : `/emails/${email.id}`}
-                  className="flex-1 min-w-0 flex flex-col gap-0.5"
+                  className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center gap-0.5"
                 >
                   <div className="flex items-center gap-2 justify-between">
                     <span className={`truncate text-sm ${isUnread ? 'font-semibold' : 'font-medium'} text-cloistr-text`}>
@@ -737,7 +829,7 @@ export default function InboxPage() {
         </div>
       )}
 
-      {(bulkMutation.isError || restoreMutation.isError || undoMutation.isError) && (
+      {(bulkMutation.isError || restoreMutation.isError || undoMutation.isError || planDelete.isError || deleteThreads.isError || deleteThreads.data?.failed) && (
         <div role="alert" className="m-4 p-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
           That did not work for every message. Please try again.
         </div>
@@ -777,6 +869,16 @@ export default function InboxPage() {
           setConfirmEmptyTrash(false)
           emptyTrashMutation.reset()
         }}
+      />
+
+      <ConfirmDialog
+        open={planDelete.isSuccess}
+        title="Move to Trash"
+        message={`${planDelete.data?.length === 1 ? '1 conversation' : `${planDelete.data?.length} conversations`} with ${planned.length === 1 ? '1 message' : `${planned.length} messages`} from ${plannedPeople.length === 1 ? '1 person' : `${plannedPeople.length} people`} (${plannedPeople.slice(0, 3).join(', ')}${plannedPeople.length > 3 ? ', …' : ''}).`}
+        confirmLabel="Move to Trash"
+        confirming={deleteThreads.isPending}
+        onConfirm={() => planDelete.data && deleteThreads.mutate(planDelete.data)}
+        onCancel={() => planDelete.reset()}
       />
 
       <ConfirmDialog

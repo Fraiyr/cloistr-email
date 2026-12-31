@@ -33,6 +33,11 @@ describe('NoAddressNotice', () => {
     expect(screen.getByRole('alert').textContent).toContain('You need a Cloistr address')
     expect(new URL((screen.getByRole('link') as HTMLAnchorElement).href).hostname).toBe('me.example.org')
   })
+  it('shows the address the message is from', async () => {
+    await show(async () => ({ data: { has_address: true, email: 'ann@cloistr.xyz' } }))
+    expect(screen.getByText('From: ann@cloistr.xyz')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
   it.each([
     ['there is one', async () => ({ data: { has_address: true } })],
     ['nobody can say', async () => Promise.reject(new Error('503'))],

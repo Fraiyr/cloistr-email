@@ -170,13 +170,13 @@ export default function EmailPage() {
       return
     }
     if (!hasNip44) {
-      setDecryptError('Browser extension does not support NIP-44 decryption')
+      setDecryptError('Your signer cannot decrypt messages')
       return
     }
     setIsDecrypting(true)
     setDecryptError(null)
     try {
-      if (!cmSigner) throw new Error('Your signer does not support NIP-44 decryption')
+      if (!cmSigner) throw new Error('Your signer cannot decrypt messages')
       const opened = await openMessage(email, cmSigner)
       setDecryptedBody(opened.body)
       if (opened.subject !== undefined) setDecryptedSubject(opened.subject)
@@ -353,7 +353,7 @@ export default function EmailPage() {
                   <button
                     onClick={() => removeLabelMutation.mutate(label)}
                     aria-label={`Remove label ${label}`}
-                    className="ml-0.5 hover:text-cloistr-error leading-none"
+                    className="min-h-[44px] min-w-[44px] -my-3 -mr-2 flex items-center justify-center hover:text-cloistr-error leading-none"
                   >
                     ✕
                   </button>
@@ -361,7 +361,7 @@ export default function EmailPage() {
               ))}
               <button
                 onClick={() => setShowLabelInput(true)}
-                className="text-xs text-cloistr-primary hover:text-cloistr-primary-hover"
+                className="min-h-[44px] px-2 -mx-2 text-xs text-cloistr-primary hover:text-cloistr-primary-hover"
               >
                 + Add label
               </button>
@@ -401,7 +401,7 @@ export default function EmailPage() {
             <div className="mb-4 p-4 bg-cloistr-warning/5 border border-cloistr-warning/20 rounded-lg">
               <h3 className="font-medium text-cloistr-warning mb-2">This message is encrypted</h3>
               <p className="text-sm text-cloistr-warning mb-3">
-                This email uses client-side encryption. Use your browser extension to decrypt it.
+                Only you and the other people in it can read it. Your signer opens it on this device.
               </p>
               {decryptError && (
                 <div className="mb-3 p-3 bg-cloistr-error/10 border border-cloistr-error/30 text-cloistr-error rounded text-sm">
@@ -414,7 +414,7 @@ export default function EmailPage() {
                   disabled={!canDecrypt || isDecrypting}
                   className="min-h-[44px] px-4 py-2 bg-cloistr-warning text-white rounded-lg hover:bg-cloistr-warning-hover disabled:opacity-50 disabled:cursor-not-allowed transition text-sm"
                 >
-                  {isDecrypting ? 'Decrypting…' : !hasNip44 ? 'NIP-44 not supported' : 'Decrypt Message'}
+                  {isDecrypting ? 'Decrypting…' : !hasNip44 ? 'Your signer cannot decrypt' : 'Decrypt Message'}
                 </button>
               ) : (
                 <p className="text-sm text-cloistr-text-muted italic">

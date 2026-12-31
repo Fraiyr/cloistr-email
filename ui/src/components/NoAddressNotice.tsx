@@ -2,9 +2,12 @@ import { useQuery } from '@tanstack/react-query'
 import { resolveServiceUrl } from '@cloistr/ui'
 import { addressAPI } from '../lib/api'
 
-/** Without an address nothing can be sent: say so before anything is written. */
+/** Who the message is from; without an address, that nothing can be sent. */
 export default function NoAddressNotice() {
   const { data } = useQuery({ queryKey: ['own-address'], queryFn: () => addressAPI.get() })
+  if (data?.data?.has_address && data.data.email) {
+    return <p className="mb-3 text-sm text-cloistr-text-muted break-all">From: {data.data.email}</p>
+  }
   if (data?.data?.has_address !== false) return null
   return (
     <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 px-4 py-3 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">
