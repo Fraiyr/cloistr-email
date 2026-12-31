@@ -5,6 +5,7 @@ import { listDate } from '../lib/list-date'
 import { emailAPI, threadAPI, type Email, type EmailListResponse, type ThreadListResponse, type ThreadSummary } from '../lib/api'
 import { parseSearchQuery, hasOperators } from '../lib/search-operators'
 import { loadFilterRules, applyFilterRules } from '../lib/filters'
+import OldEncryptNotice from '../components/OldEncryptNotice'
 import { ENCRYPTED_SUBJECT_PLACEHOLDER, cachedProtectedSubject } from '../lib/protected-headers'
 import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
@@ -290,6 +291,8 @@ export default function InboxPage() {
           </Link>
         </div>
       </div>
+
+      <div className="mx-4 mb-2 empty:hidden"><OldEncryptNotice /></div>
 
       {folder === 'trash' && trashNotice && emails.length > 0 && (
         <div className="mx-4 mb-2 p-3 flex items-center gap-3 bg-cloistr-bg-elevated border border-cloistr-border rounded-lg text-sm">

@@ -3,14 +3,11 @@ import { useQuery, useMutation } from '@tanstack/react-query'
 import { encryptionAPI, keyAPI } from '../lib/api'
 import { SIGNATURE, readSignature, writePref } from '../lib/account-prefs'
 import type { EncryptionMode } from '../lib/nostr'
-
-// A box 'Always encrypt emails by default' used to be here. Nothing ever read it.
-const OLD_ALWAYS_ENCRYPT = 'email_default_encrypt'
+import OldEncryptNotice from '../components/OldEncryptNotice'
 
 export default function SettingsPage() {
   const [encryptionMethod, setEncryptionMethod] = useState<EncryptionMode>('none')
   const [signature, setSignature] = useState(readSignature)
-  const [oldAlwaysEncrypt, setOldAlwaysEncrypt] = useState(() => localStorage.getItem(OLD_ALWAYS_ENCRYPT) === 'true')
   const [saveMsg, setSaveMsg] = useState<string | null>(null)
   const [publicKey, setPublicKey] = useState<string | null>(null)
 
@@ -33,9 +30,6 @@ export default function SettingsPage() {
       await encryptionAPI.setPreferredMode(encryptionMethod)
       // The signature is kept in this browser (no backend schema for it yet)
       writePref(SIGNATURE, signature)
-      localStorage.removeItem(OLD_ALWAYS_ENCRYPT)
-      localStorage.removeItem('email_prompt_non_nostr')
-      setOldAlwaysEncrypt(false)
     },
     onSuccess: () => {
       setSaveMsg('Settings saved')
@@ -64,6 +58,7 @@ export default function SettingsPage() {
         <h2 className="text-xl font-semibold mb-4">Account Settings</h2>
 
         <div className="space-y-4">
+          <OldEncryptNotice inSettings />
           <div>
             <label className="block text-sm font-medium text-cloistr-text mb-1">
               Encryption Method
@@ -85,12 +80,10 @@ export default function SettingsPage() {
             <p className="mt-1 text-xs text-cloistr-text-muted">
               New messages start with this method. You can change it for each message.
             </p>
-            {oldAlwaysEncrypt && encryptionMethod === 'none' && (
-              <p role="status" className="mt-1 text-xs text-cloistr-warning">
-                “Always encrypt emails by default” was ticked in this browser, but that box never had any effect.
-                To start new messages encrypted, choose a method here.
-              </p>
-            )}
+            <p className="mt-1 text-xs text-cloistr-text-muted">
+              With “None”, a message goes out as ordinary email and Mail does not ask first. With encryption chosen,
+              Mail sends nothing if it finds no Nostr key for the recipient, and tells you.
+            </p>
           </div>
 
           <div>

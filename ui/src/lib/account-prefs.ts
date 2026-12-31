@@ -7,6 +7,7 @@ import { pageAccount } from './page-account'
 
 export const SIGNATURE = 'email_signature'
 export const FILTER_RULES = 'cloistr-email-filter-rules'
+export const ENCRYPT_NOTICE_SEEN = 'email_encrypt_notice'
 
 const slot = (name: string, pubkey: string) => `${name}@${pubkey}`
 
