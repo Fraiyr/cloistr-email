@@ -66,7 +66,18 @@ func NewNIP05Resolver(logger *zap.Logger) *NIP05Resolver {
 		lookupIP:        defaultLookupIP,
 		allowAddr:       defaultAllowAddr,
 	}
-	r.client = &http.Client{
+	r.client = r.publicClient()
+	return r
+}
+
+// NewPublicHTTPClient is an HTTP client for hosts that a stranger chooses: it
+// connects to public addresses only and follows no redirects.
+func NewPublicHTTPClient() *http.Client {
+	return (&NIP05Resolver{lookupIP: defaultLookupIP, allowAddr: defaultAllowAddr}).publicClient()
+}
+
+func (r *NIP05Resolver) publicClient() *http.Client {
+	return &http.Client{
 		Timeout: nip05HTTPTimeout,
 		Transport: &http.Transport{
 			// Every connection goes through dialPublic; no proxy, so the
@@ -84,7 +95,6 @@ func NewNIP05Resolver(logger *zap.Logger) *NIP05Resolver {
 			return errors.New("NIP-05 endpoint redirected; redirects are not followed")
 		},
 	}
-	return r
 }
 
 // ResolvePubkey looks up the npub for an email address using NIP-05

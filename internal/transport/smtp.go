@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/signing"
 	"go.uber.org/zap"
 )
@@ -66,7 +67,8 @@ type SMTPTransport struct {
 
 	// Replaced in tests.
 	resolveMX func(ctx context.Context, domain string) ([]string, error)
-	toHost    func(ctx context.Context, addr, from string, to []string, message []byte) error
+	tlsPolicy func(ctx context.Context, domain string) *stsPolicy
+	toHost    func(ctx context.Context, addr string, rule tlsRule, from string, to []string, message []byte) error
 }
 
 // DKIMProvider resolves the DKIM signer for a domain, or nil if none is
@@ -127,6 +129,7 @@ func NewSMTPTransport(config *SMTPConfig, encryptor *encryption.EmailEncryptor, 
 	}
 	t.resolveMX = t.mxResolver.Resolve
 	t.toHost = t.sendToHost
+	t.tlsPolicy = newSTSCache(logger).policyFor
 
 	// Initialize DKIM signer if configured
 	if config.DKIM != nil && config.DKIM.PrivateKey != "" {
@@ -193,9 +196,9 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 	var missed []NotDelivered
 	switch t.config.DeliveryMode {
 	case DeliveryModeDirect:
-		missed = t.sendDirect(ctx, msg.FromAddress, allRecipients, rawEmail)
+		missed = t.sendDirect(ctx, msg.encrypted(), msg.FromAddress, allRecipients, rawEmail)
 	case DeliveryModeHybrid:
-		missed = t.sendHybrid(ctx, msg.FromAddress, allRecipients, rawEmail)
+		missed = t.sendHybrid(ctx, msg.encrypted(), msg.FromAddress, allRecipients, rawEmail)
 	default: // DeliveryModeRelay
 		if err := t.sendViaSMTP(ctx, msg.FromAddress, allRecipients, rawEmail); err != nil {
 			missed = failures(allRecipients, err)
@@ -782,7 +785,7 @@ func truncatePubkey(pubkey string) string {
 
 // sendDirect delivers email directly to recipient MX servers. It returns who
 // the message did not reach, and why.
-func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string, message []byte) []NotDelivered {
+func (t *SMTPTransport) sendDirect(ctx context.Context, encrypted bool, from string, to []string, message []byte) []NotDelivered {
 	// Group recipients by domain
 	byDomain := make(map[string][]string)
 	var missed []NotDelivered
@@ -801,7 +804,7 @@ func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string
 	left := len(byDomain)
 	for domain, recipients := range byDomain {
 		domainCtx, cancel := shareOfTime(ctx, left)
-		missed = append(missed, t.sendToDomain(domainCtx, domain, from, recipients, message)...)
+		missed = append(missed, t.sendToDomain(domainCtx, domain, encrypted, from, recipients, message)...)
 		cancel()
 		left--
 	}
@@ -812,7 +815,7 @@ func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string
 // sendToDomain tries the mail servers of one domain in order. A recipient is
 // passed on to the next server only while no server took the message for them,
 // may have taken it, or refused them for good.
-func (t *SMTPTransport) sendToDomain(ctx context.Context, domain, from string, recipients []string, message []byte) (missed []NotDelivered) {
+func (t *SMTPTransport) sendToDomain(ctx context.Context, domain string, encrypted bool, from string, recipients []string, message []byte) (missed []NotDelivered) {
 	mxHosts, err := t.resolveMX(ctx, domain)
 	if err != nil {
 		t.logger.Warn("MX lookup failed",
@@ -820,6 +823,8 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain, from string, r
 			zap.Error(err))
 		return notDelivered(recipients, err)
 	}
+
+	policy := t.tlsPolicy(ctx, domain)
 
 	open := notDelivered(recipients, errNoMailServer)
 	for i, host := range mxHosts {
@@ -830,9 +835,15 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain, from string, r
 		for i, r := range open {
 			to[i] = r.Address
 		}
-		hostCtx, cancel := shareOfTime(ctx, len(mxHosts)-i)
-		err := t.toHost(hostCtx, fmt.Sprintf("%s:25", host), from, to, message)
-		cancel()
+		var err error
+		if policy.allows(host) {
+			hostCtx, cancel := shareOfTime(ctx, len(mxHosts)-i)
+			err = t.toHost(hostCtx, fmt.Sprintf("%s:25", host), tlsRule{verified: policy != nil, noFallback: encrypted}, from, to, message)
+			cancel()
+		} else {
+			metrics.OutboundTLSTotal.WithLabelValues("refused").Inc()
+			err = fmt.Errorf("%w: %s is not in it", errTLSPolicy, host)
+		}
 
 		open = nil
 		failed := failures(to, err)
@@ -861,7 +872,7 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain, from string, r
 }
 
 // sendHybrid delivers to local domains directly, others via relay
-func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string, message []byte) []NotDelivered {
+func (t *SMTPTransport) sendHybrid(ctx context.Context, encrypted bool, from string, to []string, message []byte) []NotDelivered {
 	var localRecipients, remoteRecipients []string
 
 	localDomains := make(map[string]bool)
@@ -884,7 +895,7 @@ func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string
 	}
 
 	// Deliver local recipients directly
-	missed := t.sendDirect(ctx, from, localRecipients, message)
+	missed := t.sendDirect(ctx, encrypted, from, localRecipients, message)
 
 	// Deliver remote recipients via relay
 	if len(remoteRecipients) > 0 {
@@ -897,7 +908,13 @@ func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string
 }
 
 // sendToHost sends to a specific SMTP host. See submit for the error.
-func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, from string, to []string, message []byte) error {
+//
+// The connection is encrypted whenever the server offers it, also with a
+// certificate that does not check out: many mail servers have one, and it is
+// still better than plain text. Only a domain that publishes a policy is held
+// to a verified certificate. When encrypting fails, one new connection without
+// it is tried, unless the policy or the message forbids that.
+func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, rule tlsRule, from string, to []string, message []byte) error {
 	t.logger.Debug("Connecting to SMTP host", zap.String("addr", addr))
 
 	host := strings.Split(addr, ":")[0]
@@ -907,18 +924,22 @@ func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, from string
 	}
 	defer func() { _ = client.Close() }()
 
-	// Try STARTTLS if available
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		tlsConfig := &tls.Config{
-			ServerName:         host,
-			InsecureSkipVerify: t.config.InsecureSkipVerify,
+	result, err := startTLS(client, host, rule)
+	if errors.Is(err, errTLS) && !rule.verified && !rule.noFallback {
+		t.logger.Info("Encrypting failed, sending without", zap.String("mx", host), zap.Error(err))
+		_ = client.Close()
+		plain, err := t.connect(ctx, addr, host)
+		if err != nil {
+			return err
 		}
-		if err := client.StartTLS(tlsConfig); err != nil {
-			t.logger.Debug("STARTTLS failed, continuing without TLS",
-				zap.Error(err))
-		}
+		defer func() { _ = plain.Close() }()
+		metrics.OutboundTLSTotal.WithLabelValues("plain_after_failure").Inc()
+		return submit(plain, from, to, message)
 	}
-
+	metrics.OutboundTLSTotal.WithLabelValues(result).Inc()
+	if err != nil {
+		return err
+	}
 	return submit(client, from, to, message)
 }
 
