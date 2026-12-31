@@ -334,6 +334,7 @@ describe('the copy on this device', () => {
     await renderAt('/compose')
     type('readable words')
     await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    localStorage.setItem('user_pubkey', 'bob') // signed in on top, not signed out
     cleanup()
     claimDrafts('bob')
     const own = { to: '', cc: '', subject: 'bob own', body: 'x', encryptionMode: 'none' as const, showCc: false, savedAt: Date.now() }
