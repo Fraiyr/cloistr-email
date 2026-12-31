@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { saveFilterRules, type FilterRule } from '../lib/filters'
+import { adoptAccount } from '../lib/page-account'
 
 const asked = vi.hoisted(() => [] as Record<string, unknown>[])
 vi.mock('@cloistr/auth', async (orig) => ({ ...(await orig<typeof import('@cloistr/auth')>()), useNostrAuth: () => ({ signer: null }) }))
@@ -30,7 +31,7 @@ vi.mock('../lib/api', async (orig) => {
   }
 })
 
-beforeEach(() => { asked.length = 0; localStorage.clear() })
+beforeEach(() => { asked.length = 0; localStorage.clear(); adoptAccount('a'.repeat(64)) })
 afterEach(cleanup)
 
 async function inbox(query: string) {

@@ -1,7 +1,7 @@
 /**
  * Client-side email filter rules — shared types and logic.
  *
- * Rules are persisted in localStorage (no backend). InboxPage reads them after
+ * Rules are persisted in localStorage (no backend), per account. InboxPage reads them after
  * fetch and applies them to the display copy of each email. Actions that write
  * to the server (star, markRead) update the display immediately; the backend is
  * not called here — the user can still commit changes via the normal UI controls.
@@ -12,6 +12,7 @@
  */
 
 import type { Email } from './api'
+import { FILTER_RULES, readPref, writePref } from './account-prefs'
 
 export interface FilterRule {
   id: string
@@ -29,11 +30,9 @@ export interface FilterRule {
   createdAt: number
 }
 
-export const FILTER_STORAGE_KEY = 'cloistr-email-filter-rules'
-
 export function loadFilterRules(): FilterRule[] {
   try {
-    const raw = localStorage.getItem(FILTER_STORAGE_KEY)
+    const raw = readPref(FILTER_RULES)
     if (!raw) return []
     return JSON.parse(raw) as FilterRule[]
   } catch {
@@ -43,7 +42,7 @@ export function loadFilterRules(): FilterRule[] {
 
 export function saveFilterRules(rules: FilterRule[]): void {
   try {
-    localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(rules))
+    writePref(FILTER_RULES, JSON.stringify(rules))
   } catch {
     // Private-mode Safari; silently skip
   }

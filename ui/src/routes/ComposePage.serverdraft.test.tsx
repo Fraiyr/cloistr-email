@@ -20,6 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ComposeFields, ServerDraftRequest } from '../lib/server-draft'
 import { AxiosError, AxiosHeaders } from 'axios'
 import { claimDrafts, loadDraft, saveDraft } from '../lib/draft-autosave'
+import { adoptAccount, releaseAccount } from '../lib/page-account'
 
 const created: ServerDraftRequest[] = []
 const updated: Array<{ id: string; req: ServerDraftRequest }> = []
@@ -344,4 +345,16 @@ describe('the copy on this device', () => {
     claimDrafts('me')
     expect(loadDraft('email_draft_compose')?.body).toBe('readable words')
   }, 30000)
+})
+
+describe('the signature', () => {
+  afterEach(releaseAccount)
+  it("is the account's own, not the one of somebody else in this browser", async () => {
+    localStorage.setItem('email_signature@me', 'Ann')
+    localStorage.setItem('email_signature@other', 'Bob')
+    adoptAccount('me')
+    await renderAt('/compose')
+    await waitFor(() => expect(screen.getByDisplayValue(/Ann/)).toBeTruthy())
+    expect(screen.queryByDisplayValue(/Bob/)).toBeNull()
+  })
 })

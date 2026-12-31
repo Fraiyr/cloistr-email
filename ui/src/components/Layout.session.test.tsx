@@ -37,6 +37,7 @@ describe('Layout session handling', () => {
     vi.stubGlobal('fetch', fetchMock)
     logout.mockClear()
     fetchMock.mockReset()
+    localStorage.setItem('email_signature', 'sig') // kept per browser until now
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={['/inbox']}>
@@ -55,15 +56,15 @@ describe('Layout session handling', () => {
 
   const serverCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/v1/auth/logout'))
 
-  it('sign-out removes every saved draft from this browser', () => {
+  it('sign-out removes every saved draft from this browser, not the signature, which is now the account\'s', () => {
     localStorage.setItem('email_draft_compose', '{"v":1,"draft":{}}')
     sessionStorage.setItem('email_draft_reply_x', '{"v":1,"draft":{}}')
-    localStorage.setItem('email_signature', 'sig')
     fetchMock.mockResolvedValue(new Response('{}'))
     captured.onLogout()
     expect(localStorage.getItem('email_draft_compose')).toBeNull()
     expect(sessionStorage.getItem('email_draft_reply_x')).toBeNull()
-    expect(localStorage.getItem('email_signature')).toBe('sig')
+    expect(localStorage.getItem('email_signature')).toBeNull()
+    expect(localStorage.getItem(`email_signature@${'ab'.repeat(32)}`)).toBe('sig')
   })
 
   it('asks before it loses an unsaved message, and says where a saved one is', () => {

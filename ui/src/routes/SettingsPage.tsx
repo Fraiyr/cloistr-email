@@ -1,13 +1,16 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { encryptionAPI, keyAPI } from '../lib/api'
+import { SIGNATURE, readSignature, writePref } from '../lib/account-prefs'
 import type { EncryptionMode } from '../lib/nostr'
+
+// A box 'Always encrypt emails by default' used to be here. Nothing ever read it.
+const OLD_ALWAYS_ENCRYPT = 'email_default_encrypt'
 
 export default function SettingsPage() {
   const [encryptionMethod, setEncryptionMethod] = useState<EncryptionMode>('none')
-  const [defaultEncrypt, setDefaultEncrypt] = useState(false)
-  const [promptNonNostr, setPromptNonNostr] = useState(true)
-  const [signature, setSignature] = useState('')
+  const [signature, setSignature] = useState(readSignature)
+  const [oldAlwaysEncrypt, setOldAlwaysEncrypt] = useState(() => localStorage.getItem(OLD_ALWAYS_ENCRYPT) === 'true')
   const [saveMsg, setSaveMsg] = useState<string | null>(null)
   const [publicKey, setPublicKey] = useState<string | null>(null)
 
@@ -21,15 +24,6 @@ export default function SettingsPage() {
     if (capResponse?.data?.preferred_mode) {
       setEncryptionMethod(capResponse.data.preferred_mode)
     }
-    // Load locally-stored preferences (defaultEncrypt, promptNonNostr, signature)
-    const stored = {
-      defaultEncrypt: localStorage.getItem('email_default_encrypt') === 'true',
-      promptNonNostr: localStorage.getItem('email_prompt_non_nostr') !== 'false',
-      signature: localStorage.getItem('email_signature') || '',
-    }
-    setDefaultEncrypt(stored.defaultEncrypt)
-    setPromptNonNostr(stored.promptNonNostr)
-    setSignature(stored.signature)
   }, [capResponse])
 
   // Save settings mutation
@@ -37,10 +31,11 @@ export default function SettingsPage() {
     mutationFn: async () => {
       // Persist preferred encryption mode to the backend
       await encryptionAPI.setPreferredMode(encryptionMethod)
-      // Persist UI preferences and signature locally (no backend schema for these yet)
-      localStorage.setItem('email_default_encrypt', String(defaultEncrypt))
-      localStorage.setItem('email_prompt_non_nostr', String(promptNonNostr))
-      localStorage.setItem('email_signature', signature)
+      // The signature is kept in this browser (no backend schema for it yet)
+      writePref(SIGNATURE, signature)
+      localStorage.removeItem(OLD_ALWAYS_ENCRYPT)
+      localStorage.removeItem('email_prompt_non_nostr')
+      setOldAlwaysEncrypt(false)
     },
     onSuccess: () => {
       setSaveMsg('Settings saved')
@@ -87,40 +82,15 @@ export default function SettingsPage() {
                 Server-side encryption requires an active NIP-46 bunker connection.
               </p>
             )}
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-cloistr-text mb-1">
-              Default Encryption
-            </label>
-            <label className="flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={defaultEncrypt}
-                onChange={(e) => setDefaultEncrypt(e.target.checked)}
-                className="w-4 h-4"
-              />
-              <span className="ml-2 text-sm text-cloistr-text">
-                Always encrypt emails by default
-              </span>
-            </label>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-cloistr-text mb-1">
-              Prompt for Non-Nostr Recipients
-            </label>
-            <label className="flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={promptNonNostr}
-                onChange={(e) => setPromptNonNostr(e.target.checked)}
-                className="w-4 h-4"
-              />
-              <span className="ml-2 text-sm text-cloistr-text">
-                Ask before sending to recipients without Nostr keys
-              </span>
-            </label>
+            <p className="mt-1 text-xs text-cloistr-text-muted">
+              New messages start with this method. You can change it for each message.
+            </p>
+            {oldAlwaysEncrypt && encryptionMethod === 'none' && (
+              <p role="status" className="mt-1 text-xs text-cloistr-warning">
+                “Always encrypt emails by default” was ticked in this browser, but that box never had any effect.
+                To start new messages encrypted, choose a method here.
+              </p>
+            )}
           </div>
 
           <div>
@@ -135,7 +105,7 @@ export default function SettingsPage() {
               className="w-full px-3 py-2 border border-cloistr-border rounded font-mono text-sm"
             />
             <p className="mt-1 text-xs text-cloistr-text-muted">
-              Signature is stored locally in your browser and prepended to compose, reply, and forward.
+              Kept in this browser, for your account only. Added when you write, reply or forward.
             </p>
           </div>
         </div>
@@ -195,9 +165,7 @@ export default function SettingsPage() {
               if (capResponse?.data?.preferred_mode) {
                 setEncryptionMethod(capResponse.data.preferred_mode)
               }
-              setDefaultEncrypt(localStorage.getItem('email_default_encrypt') === 'true')
-              setPromptNonNostr(localStorage.getItem('email_prompt_non_nostr') !== 'false')
-              setSignature(localStorage.getItem('email_signature') || '')
+              setSignature(readSignature())
               setSaveMsg(null)
             }}
             className="px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"

@@ -31,6 +31,7 @@ import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraf
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
 import { onLeaveAccount } from '../lib/page-account'
+import { readSignature } from '../lib/account-prefs'
 import { contentDigest, sendOnce } from '../lib/send-once'
 import { reportUnsent, type Unsent } from '../lib/unsent'
 import NoAddressNotice from '../components/NoAddressNotice'
@@ -281,7 +282,7 @@ export default function ComposePage() {
       setModeSettled(true)
     }
 
-    const signature = localStorage.getItem('email_signature') || ''
+    const signature = readSignature()
     const sigBlock = signature ? `\n\n-- \n${signature}` : ''
 
     if (replyId) {
@@ -314,7 +315,7 @@ export default function ComposePage() {
         text = opened.body
       }
       if (cancelled) return
-      const signature = localStorage.getItem('email_signature') || ''
+      const signature = readSignature()
       const date = new Date(originalEmail.created_at).toLocaleString()
       setSubject(forwardSubject(subject))
       // Keep anything typed while the original was being opened.
@@ -350,7 +351,7 @@ export default function ComposePage() {
   // On a fresh compose (no reply/forward), prepend the signature once
   useEffect(() => {
     if (originalId) return
-    const signature = localStorage.getItem('email_signature') || ''
+    const signature = readSignature()
     if (signature && !prefilled) {
       setPrefilled(true)
       setBody(`\n\n-- \n${signature}`)
@@ -376,7 +377,7 @@ export default function ComposePage() {
 
   const unsent = useRef<() => Unsent>(() => 'none')
   unsent.current = () => {
-    const signature = (localStorage.getItem('email_signature') || '').trim()
+    const signature = (readSignature()).trim()
     const text = body.trim()
     if (!to.trim() && !cc.trim() && !subject.trim() && (text === '' || text === `-- \n${signature}`)) return 'none'
     return savedText.current === written ? 'saved' : 'unsaved'

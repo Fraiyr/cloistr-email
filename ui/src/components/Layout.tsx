@@ -12,6 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { SIGNER_URL } from '../lib/serviceConfig'
 import { emailAPI, endServerSession } from '../lib/api'
 import { claimDrafts, clearAllDrafts } from '../lib/draft-autosave'
+import { claimPrefs } from '../lib/account-prefs'
 import { adoptAccount, isAccountReplaced, releaseAccount, useAccountReplaced } from '../lib/page-account'
 import AccountReplaced from './AccountReplaced'
 import { unsentState } from '../lib/unsent'
@@ -177,6 +178,7 @@ export default function Layout() {
     pageOwner.current = user.pubkey
     if (adoptAccount(user.pubkey, getAuthHeaders?.()?.Authorization?.replace(/^Bearer /, ''))) queryClient.clear()
     claimDrafts(user.pubkey)
+    claimPrefs(user.pubkey)
   }
   useEffect(() => releaseAccount, [])
   const replaced = useAccountReplaced() || (!!user?.pubkey && user.pubkey !== pageOwner.current)
