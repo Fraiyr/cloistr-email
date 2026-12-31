@@ -47,12 +47,45 @@ describe('a message is sent once', () => {
     expect(ids()).toEqual([ids()[0], ids()[0]])
   })
 
-  it('nobody can tell: says so; the next try, also after a reload, has the same id', async () => {
+  it('the server cannot be reached: says so; the next try, also after a reload, has the same id', async () => {
     post.mockRejectedValueOnce(noAnswer()).mockResolvedValue({ data: SENT })
     state.mockRejectedValue(noAnswer())
     await expect(send()).rejects.toThrow('Look in Sent before you send it again')
     await send()
     expect(ids()[1]).toBe(ids()[0])
+  })
+
+  it.each(['pending', 'unknown'])('%s for ever: a deliberate second press sends, as a message of its own', async (what) => {
+    post.mockRejectedValueOnce(answer(504)).mockResolvedValue({ data: SENT })
+    state.mockResolvedValue({ data: { state: what } })
+    await expect(send()).rejects.toThrow('Look in Sent before you send it again')
+    await expect(send()).resolves.toEqual(SENT)
+    expect(ids()[1]).not.toBe(ids()[0])
+  })
+
+  it.each(['pending', 'unknown'])('%s for ever: the next message is not held up', async (what) => {
+    post.mockRejectedValueOnce(answer(504)).mockResolvedValue({ data: SENT })
+    state.mockResolvedValue({ data: { state: what } })
+    await expect(send('first')).rejects.toThrow()
+    state.mockClear()
+    await expect(send('second')).resolves.toEqual(SENT)
+    expect(state).not.toHaveBeenCalled()
+  })
+
+  it('reloaded during a send that never ends: the next message is held up once, not for a day', async () => {
+    post.mockReturnValueOnce(new Promise(() => {}) as never).mockResolvedValue({ data: SENT })
+    state.mockResolvedValue({ data: { state: 'pending' } })
+    void send('first')
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    await expect(send('second')).rejects.toThrow('Look in Sent')
+    await expect(send('second')).resolves.toEqual(SENT)
+  })
+
+  it('the server says it cannot know: it is not asked for two more minutes', async () => {
+    post.mockRejectedValueOnce(answer(504))
+    state.mockResolvedValue({ data: { state: 'unknown' } })
+    await expect(send()).rejects.toThrow('Look in Sent')
+    expect(state).toHaveBeenCalledTimes(1)
   })
 
   it('changed after a try nobody answered: finds out first, and never passes the old text off as the new', async () => {

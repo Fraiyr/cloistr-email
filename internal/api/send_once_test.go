@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
@@ -18,9 +19,10 @@ import (
 )
 
 type memLedger struct {
-	mu   sync.Mutex
-	m    map[string]string
-	down bool
+	mu    sync.Mutex
+	m     map[string]string
+	began map[string]time.Time
+	down  bool
 }
 
 func (l *memLedger) Claim(_ context.Context, mailbox, id string) (bool, error) {
@@ -33,24 +35,34 @@ func (l *memLedger) Claim(_ context.Context, mailbox, id string) (bool, error) {
 		return false, nil
 	}
 	l.m[mailbox+id] = ""
+	l.began[mailbox+id] = time.Now()
 	return true, nil
 }
-func (l *memLedger) State(_ context.Context, mailbox, id string) ([]byte, bool, error) {
+func (l *memLedger) State(_ context.Context, mailbox, id string) ([]byte, time.Time, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v, ok := l.m[mailbox+id]
-	if v == "" {
-		return nil, ok, nil
+	if !ok {
+		return nil, time.Time{}, nil
 	}
-	return []byte(v), false, nil
+	if v == "" {
+		return nil, l.began[mailbox+id], nil
+	}
+	return []byte(v), time.Time{}, nil
 }
-func (l *memLedger) Finish(_ context.Context, mailbox, id string, answer []byte) error {
+func (l *memLedger) Finish(ctx context.Context, mailbox, id string, answer []byte) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.m[mailbox+id] = string(answer)
 	return nil
 }
-func (l *memLedger) Release(_ context.Context, mailbox, id string) error {
+func (l *memLedger) Release(ctx context.Context, mailbox, id string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.m, mailbox+id)
@@ -86,7 +98,7 @@ func TestAMessageIsSentOnce(t *testing.T) {
 	mgr := transport.NewManager(zap.NewNop())
 	mgr.RegisterTransport(tr)
 	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: trashUser, LocalPart: "me", Email: "me@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
-	ledger := &memLedger{m: map[string]string{}}
+	ledger := &memLedger{m: map[string]string{}, began: map[string]time.Time{}}
 	h := NewEmailHandler(email.NewService(ids, mgr, nil, db, zap.NewNop()), zap.NewNop()).WithSendLedger(ledger)
 
 	call := func(ctx context.Context, sendID string) *httptest.ResponseRecorder {
@@ -147,6 +159,39 @@ func TestAMessageIsSentOnce(t *testing.T) {
 	}
 	if w := call(bg, b); w.Code != http.StatusOK || tr.sent != 2 {
 		t.Errorf("second try: %d; %d sent, want 2", w.Code, tr.sent)
+	}
+
+	// The time of the send runs out: how it ended is recorded all the same.
+	const e, f = "00000000-0000-4000-8000-00000000000e", "00000000-0000-4000-8000-00000000000f"
+	h.sendTime = time.Second
+	tr.during = func(context.Context) { time.Sleep(h.sendTime + 100*time.Millisecond) }
+	tr.fail = true
+	call(bg, e)
+	if s := state(trashUser, e); !strings.Contains(s, `"none"`) {
+		t.Errorf("failed when its time was over: %s", s)
+	}
+	tr.fail = false
+	call(bg, f)
+	if s := state(trashUser, f); !strings.Contains(s, `"sent"`) {
+		t.Errorf("went out when its time was over: %s", s)
+	}
+	h.sendTime, tr.during, tr.sent = sendTime, nil, 2
+
+	// The server was stopped in the middle: nobody will ever record an answer.
+	const d = "00000000-0000-4000-8000-00000000000d"
+	if _, err := ledger.Claim(bg, trashUser, d); err != nil {
+		t.Fatal(err)
+	}
+	ledger.began[trashUser+d] = time.Now().Add(-sendTime)
+	if s := state(trashUser, d); !strings.Contains(s, `"pending"`) {
+		t.Errorf("state while it may still run: %s", s)
+	}
+	ledger.began[trashUser+d] = time.Now().Add(-sendTime - 61*time.Second)
+	if s := state(trashUser, d); !strings.Contains(s, `"unknown"`) {
+		t.Errorf("state of a send that cannot be running any more: %s", s)
+	}
+	if w := call(bg, d); w.Code != http.StatusConflict || tr.sent != 2 {
+		t.Errorf("a send nobody can vouch for was repeated by itself: %d; %d sent", w.Code, tr.sent)
 	}
 
 	// Without the ledger nobody can tell, so nothing is sent.
