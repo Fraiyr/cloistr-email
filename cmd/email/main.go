@@ -334,7 +334,7 @@ func main() {
 		go reconciler.Run(subscriberCtx, cfg.UsageReconcileInterval)
 	}
 
-	emailHandler := api.NewEmailHandler(emailSvc, logger)
+	emailHandler := api.NewEmailHandler(emailSvc, logger).WithSendLedger(sessionStore.SendLedger())
 
 	// Setup routes. Extracted into buildRouter so the route table can be
 	// exercised directly by tests (httptest against the real *mux.Router)
@@ -545,6 +545,7 @@ func buildRouter(
 	emailV2Routes := v2.PathPrefix("/email").Subrouter()
 	emailV2Routes.Use(apiHandler.AuthMiddleware)
 	emailV2Routes.HandleFunc("/send", emailHandler.SendEmailV2).Methods("POST")
+	emailV2Routes.HandleFunc("/send/{id}", emailHandler.SendStateV2).Methods("GET")
 	emailV2Routes.HandleFunc("/bulk", emailHandler.BulkActionV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts", emailHandler.CreateDraftV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts/{id}", emailHandler.UpdateDraftV2).Methods("PUT")

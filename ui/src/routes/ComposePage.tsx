@@ -31,6 +31,7 @@ import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraf
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
 import { onLeaveAccount } from '../lib/page-account'
+import { contentDigest, sendOnce } from '../lib/send-once'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -96,7 +97,7 @@ export default function ComposePage() {
   // the resumed draft has loaded (no saving over it before then).
   const serverDraftId = useRef<string | null>(draftParam)
   const serverDraftReady = useRef(!draftParam)
-  const [serverDraftStatus, setServerDraftStatus] = useState<'saved' | 'error' | null>(null)
+  const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | null>(null)
   // Whether the encryption mode is settled: taken from the user's preference,
   // a restored or resumed draft, or an explicit choice. Nothing is saved to
   // the server before then, so text typed while the page still sits on its
@@ -393,6 +394,7 @@ export default function ComposePage() {
 
     const timer = setTimeout(async () => {
       const owner = draftsOwner()
+      const slow = setTimeout(() => setServerDraftStatus('saving'), 1000)
       try {
         let req = await buildServerDraft({ to, cc, subject, body, encryptionMode }, cmSigner)
         if (!req && replacingPlain) {
@@ -419,6 +421,8 @@ export default function ComposePage() {
         }
       } catch {
         setServerDraftStatus('error')
+      } finally {
+        clearTimeout(slow)
       }
     }, replacingPlain ? 0 : SERVER_DRAFT_DELAY_MS)
 
@@ -495,68 +499,81 @@ export default function ComposePage() {
     // encrypted send was refused. Never set automatically.
     mutationFn: async (opts?: { withoutEncryption?: boolean }) => {
       const mode: EncryptionMode = opts?.withoutEncryption ? 'none' : encryptionMode
-      let sendRequest: SendEmailRequest = {
-        to: [to],
-        subject,
-        body,
-        encryption_mode: mode,
-        ...(replyId && originalEmail?.message_id
-          ? {
-              in_reply_to: normalizeMessageId(originalEmail.message_id),
-              references: buildReferencesChain(originalEmail.references, originalEmail.message_id),
-            }
-          : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      }
-
-      if (cc) {
-        sendRequest.cc = cc
-          .split(',')
-          .map((e) => e.trim())
-          .filter(Boolean)
-      }
-
-      if (mode === 'client') {
-        if (!recipientPubkey) {
-          throw new Error('Cannot encrypt: recipient public key not found')
-        }
-        if (!cmSigner) {
-          throw new Error('Cannot encrypt: your signer does not support NIP-44')
-        }
-
-        // Everyone gets the same message, so it is encrypted for To AND every
-        // CC; anyone without a key stops the send by name.
-        const recipients = await resolveClientRecipients(
-          [to, ...(sendRequest.cc ?? [])],
-          { [to.trim()]: recipientPubkey },
-          async (email) => {
-            const res = await keyAPI.discover(email)
-            return res.data.found && res.data.pubkey ? res.data.pubkey : null
-          },
-        )
-        sendRequest = {
-          ...sendRequest,
-          ...(await buildClientModeSend({ subject, body, attachments }, recipients, cmSigner)),
-        }
-      } else if (mode === 'server' && recipientPubkey) {
-        sendRequest.recipient_pubkeys = { [to]: recipientPubkey }
-      }
-
-      return emailAPI.send(sendRequest)
+      const files = attachments.map((f) => [f.filename, f.data_base64.length])
+      const content = await contentDigest([to, cc, subject, body, mode, files])
+      // Each saved draft is a message of its own.
+      return sendOnce(draftParam ? `${draftKey}:${draftParam}` : draftKey, content, () => buildSend(mode))
     },
-    onSuccess: (response) => {
-      if (response.data.status === 'sent') {
-        clearDraft(draftKey)
-        // The draft is now a sent message; hard-delete the server draft copy
-        // (DELETE /email/drafts/{id}) rather than moving it to Trash.
-        if (serverDraftId.current) {
-          emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
-          serverDraftId.current = null
-        }
-        navigate('/inbox')
+    onSuccess: () => {
+      clearDraft(draftKey)
+      // The draft is now a sent message; hard-delete the server draft copy
+      // (DELETE /email/drafts/{id}) rather than moving it to Trash.
+      if (serverDraftId.current) {
+        emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
+        serverDraftId.current = null
       }
+      navigate('/inbox')
     },
   })
+  // The button says "Sending..." at once; a slow send says that it is alive.
+  const [sendIsSlow, setSendIsSlow] = useState(false)
+  useEffect(() => {
+    setSendIsSlow(false)
+    if (!sendMutation.isPending) return
+    const timer = setTimeout(() => setSendIsSlow(true), 5000)
+    return () => clearTimeout(timer)
+  }, [sendMutation.isPending])
+
+  const buildSend = async (mode: EncryptionMode): Promise<SendEmailRequest> => {
+    let sendRequest: SendEmailRequest = {
+      to: [to],
+      subject,
+      body,
+      encryption_mode: mode,
+      ...(replyId && originalEmail?.message_id
+        ? {
+            in_reply_to: normalizeMessageId(originalEmail.message_id),
+            references: buildReferencesChain(originalEmail.references, originalEmail.message_id),
+          }
+        : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
+    }
+
+    if (cc) {
+      sendRequest.cc = cc
+        .split(',')
+        .map((e) => e.trim())
+        .filter(Boolean)
+    }
+
+    if (mode === 'client') {
+      if (!recipientPubkey) {
+        throw new Error('Cannot encrypt: recipient public key not found')
+      }
+      if (!cmSigner) {
+        throw new Error('Cannot encrypt: your signer does not support NIP-44')
+      }
+
+      // Everyone gets the same message, so it is encrypted for To AND every
+      // CC; anyone without a key stops the send by name.
+      const recipients = await resolveClientRecipients(
+        [to, ...(sendRequest.cc ?? [])],
+        { [to.trim()]: recipientPubkey },
+        async (email) => {
+          const res = await keyAPI.discover(email)
+          return res.data.found && res.data.pubkey ? res.data.pubkey : null
+        },
+      )
+      sendRequest = {
+        ...sendRequest,
+        ...(await buildClientModeSend({ subject, body, attachments }, recipients, cmSigner)),
+      }
+    } else if (mode === 'server' && recipientPubkey) {
+      sendRequest.recipient_pubkeys = { [to]: recipientPubkey }
+    }
+
+    return sendRequest
+  }
 
   const handleSend = async () => {
     if (plainNeedsConfirm || forwardPending || carryingFiles) return
@@ -613,7 +630,7 @@ export default function ComposePage() {
 
       {serverDraftStatus && (
         <p className="text-xs text-muted-foreground" role="status">
-          {serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
+          {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
         </p>
       )}
       {resumeFailed && (
@@ -943,6 +960,11 @@ export default function ComposePage() {
               "you are still signed in" rather than a bare error message that
               reads like a logout. Retry re-runs the full send; Go back navigates
               to the inbox without clearing session state. */}
+        {sendMutation.isPending && sendIsSlow && (
+          <p role="status" className="mb-4 text-sm text-cloistr-text-muted">
+            Sending… This is taking longer than usual. Please keep this page open.
+          </p>
+        )}
         {sendMutation.isError && (
           axios.isAxiosError(sendMutation.error) || sendMutation.error instanceof RecipientKeyError ? (
             <div className="mb-4 p-4 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg">

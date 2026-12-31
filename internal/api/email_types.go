@@ -25,6 +25,11 @@ const (
 // SendEmailRequestV2 is the enhanced request body for sending email.
 // Supports both NIP-46 (server-side) and NIP-07 (client-side) encryption.
 type SendEmailRequestV2 struct {
+	// SendID is the page's own id for this message (a UUID), the same for every
+	// attempt. A message whose id is known is not sent again. Optional: pages
+	// from before it do not have one.
+	SendID string `json:"send_id,omitempty"`
+
 	// From selects which of the sender's owned addresses to send as
 	// (optional). Any active alias the authenticated pubkey owns is allowed;
 	// empty means use their primary address.
