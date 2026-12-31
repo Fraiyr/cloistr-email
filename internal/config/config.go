@@ -84,6 +84,11 @@ type Config struct {
 	// AbuseEnforce lets the ladder act. Off by default: it then only reports
 	// what it would do. It had never seen a real send before migration 018, so
 	// its thresholds are untested.
+	//
+	// Do NOT turn it on before bounces are checked. Every recipient knows a
+	// message's Message-ID, so anybody who got one can forge a bounce that counts
+	// against its honest sender. A bounce must first be tied to the server we
+	// delivered to, or to a signed return address, or must not weigh alone.
 	AbuseEnforce bool
 
 	// UsageReconcileInterval is how often this service re-measures each
