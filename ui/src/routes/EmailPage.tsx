@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { emailAPI, threadAPI, type Email } from '../lib/api'
+import MessageBody from '../components/MessageBody'
 import UndoToast from '../components/UndoToast'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { deleteForever, failureText } from '../lib/trash'
@@ -27,7 +28,6 @@ export default function EmailPage() {
   const [decryptedSubject, setDecryptedSubject] = useState<string | null>(null)
   const [isDecrypting, setIsDecrypting] = useState(false)
   const [decryptError, setDecryptError] = useState<string | null>(null)
-  const [showHtml, setShowHtml] = useState(false)
   const [labelInput, setLabelInput] = useState('')
   const [showLabelInput, setShowLabelInput] = useState(false)
   const [showUndo, setShowUndo] = useState(false)
@@ -416,53 +416,16 @@ export default function EmailPage() {
             </div>
           )}
 
-          {/* Email body */}
+          {/* Email body: formatted HTML by default, with a plain-text switch */}
           <div className="mb-6">
-            {displayBody ? (
-              <div className="prose max-w-none whitespace-pre-wrap font-mono text-sm bg-cloistr-bg-elevated p-4 rounded-lg overflow-x-auto">
-                {displayBody}
-              </div>
-            ) : needsDecryption ? (
+            {needsDecryption && !displayBody ? (
               <div className="text-cloistr-text-muted italic p-4 bg-cloistr-bg-elevated rounded-lg text-sm">
                 [Encrypted content — tap decrypt to view]
               </div>
             ) : (
-              <div className="text-cloistr-text-muted italic p-4 bg-cloistr-bg-elevated rounded-lg text-sm">
-                [No message body]
-              </div>
+              <MessageBody text={displayBody} html={email.is_encrypted ? null : email.html_body} />
             )}
           </div>
-
-          {/* HTML body */}
-          {email.html_body && !email.is_encrypted && (
-            <details
-              className="mb-6"
-              open={showHtml}
-              onToggle={(e) => setShowHtml((e.currentTarget as HTMLDetailsElement).open)}
-            >
-              <summary className="cursor-pointer text-sm text-cloistr-primary hover:text-cloistr-primary-hover min-h-[44px] flex items-center">
-                {showHtml ? 'Hide HTML version' : 'View HTML version'}
-              </summary>
-              {showHtml && (
-                <iframe
-                  className="mt-2 w-full border rounded-lg"
-                  style={{ minHeight: '300px', height: 'auto' }}
-                  srcDoc={email.html_body}
-                  sandbox=""
-                  title="HTML email body"
-                  onLoad={(e) => {
-                    const frame = e.currentTarget
-                    try {
-                      const h = frame.contentDocument?.documentElement.scrollHeight
-                      if (h) frame.style.height = `${h + 16}px`
-                    } catch {
-                      // sandbox restriction — leave default height
-                    }
-                  }}
-                />
-              )}
-            </details>
-          )}
 
           {id && email.attachments && email.attachments.length > 0 && (
             <AttachmentList emailId={id} attachments={email.attachments} signer={cmSigner} />
