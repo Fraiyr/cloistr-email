@@ -183,13 +183,11 @@ func TestSignerTokenLifecycleThroughRouter(t *testing.T) {
 // publicRoutes work without a session. Any other route must refuse without one
 // and accept a valid one.
 var publicRoutes = map[string]bool{
-	"GET /health":                       true,
-	"GET /ready":                        true,
-	"POST /api/v1/auth/nip46/challenge": true,
-	"POST /api/v1/auth/nip46/verify":    true,
-	"GET /api/v1/auth/challenge":        true,
-	"POST /api/v1/auth/verify":          true,
-	"GET /api/v1/relays/prefs":          true,
+	"GET /health":                true,
+	"GET /ready":                 true,
+	"GET /api/v1/auth/challenge": true,
+	"POST /api/v1/auth/verify":   true,
+	"GET /api/v1/relays/prefs":   true,
 }
 
 func TestEveryRouteChecksItsCaller(t *testing.T) {
@@ -234,4 +232,12 @@ func status(router http.Handler, method, url, token string) (code int) {
 		}
 	}()
 	return call(router, method, url, token, nil).Code
+}
+
+// A session comes from /auth/verify alone.
+func TestNoOtherWayToSignIn(t *testing.T) {
+	router, _ := newAuthRouter(t, "")
+	for _, path := range []string{"/api/v1/auth/nip46/verify", "/api/v1/auth/nip46/challenge"} {
+		require.Equal(t, http.StatusNotFound, call(router, "POST", path, "", []byte(`{}`)).Code, path)
+	}
 }
