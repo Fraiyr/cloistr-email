@@ -80,6 +80,11 @@ describe('Layout session handling', () => {
     expect(ask).toHaveBeenCalledOnce()
     expect(logout).toHaveBeenCalledOnce()
     expect(at.state).toEqual({ notice: 'Your message is saved in Drafts.' })
+    state = 'saved-without-files'
+    act(() => captured.onLogout())
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(ask.mock.lastCall?.[0]).toContain('the attached files are not')
+    expect(logout).toHaveBeenCalledOnce()
     stop()
     ask.mockRestore()
   })

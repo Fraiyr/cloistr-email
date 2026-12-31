@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /** Several conversations at once in the Inbox: read, archive, delete with a question and Undo (R11). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const api = vi.hoisted(() => ({
@@ -35,10 +35,15 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-async function pickTwo() {
+let go: ReturnType<typeof useNavigate>
+function Nav() {
+  go = useNavigate()
+  return null
+}
+async function pickTwo(entries = ['/inbox']) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={['/inbox']}><InboxPage /></MemoryRouter>
+      <MemoryRouter initialEntries={entries}><Nav /><InboxPage /></MemoryRouter>
     </QueryClientProvider>,
   )
   await screen.findByText('Subject 1')
@@ -57,6 +62,22 @@ describe('several conversations at once', () => {
     await waitFor(() => expect(screen.queryByText(/selected/)).toBeNull())
     // Conversation ids are not message ids.
     expect(api.bulk).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the browser\'s Back', -1],
+    ['another search', '/inbox?search=x'],
+    ['a label', '/inbox?label=work'],
+    ['another page', '/inbox?page=2'],
+    ['another folder', '/inbox?folder=trash'],
+  ] as const)('%s lets go of the selection, and of a question about it', async (_name, to) => {
+    await pickTwo(['/inbox?search=before', '/inbox'])
+    fireEvent.click(bar().getByRole('button', { name: 'Delete' }))
+    await screen.findByRole('dialog')
+    act(() => (typeof to === 'number' ? go(to) : go(to)))
+    await waitFor(() => expect(screen.queryByText(/\d selected/)).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.delete).not.toHaveBeenCalled()
   })
 
   it('Delete says how much goes, deletes exactly that, keeps drafts, and can be undone', async () => {

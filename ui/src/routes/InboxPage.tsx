@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { listDate } from '../lib/list-date'
@@ -193,6 +193,14 @@ export default function InboxPage() {
       if (gone.length > 0) setUndoIds(gone)
     },
   })
+  // Never act on rows that are no longer shown, however the list changed: a tab,
+  // a page, the search and its X, a label, or the browser's Back.
+  const { reset: forgetPlan } = planDelete
+  useEffect(() => {
+    clearSelection()
+    setConfirmBulkDrafts(false)
+    forgetPlan()
+  }, [folder, page, search, labelFilter, forgetPlan])
   const planned = planDelete.data?.flatMap((p) => p.messages) ?? []
   const plannedPeople = [...new Map(planned.map((m) => [m.from.toLowerCase(), m.from])).values()]
 
@@ -276,17 +284,14 @@ export default function InboxPage() {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault()
-    clearSelection()
     setSearchParams({ folder, search: searchInput, page: '1' })
   }
 
   const setFolder = (newFolder: Folder) => {
     setSearchParams({ folder: newFolder, page: '1' })
-    clearSelection()
   }
 
   const setPage = (newPage: number) => {
-    clearSelection() // never act on rows that are no longer shown
     setSearchParams({ folder, page: newPage.toString(), search })
   }
 
