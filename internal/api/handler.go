@@ -161,11 +161,6 @@ func getUserID(ctx context.Context) string {
 
 // ===== Authentication Endpoints =====
 
-// StartAuthRequest is the request body for starting auth
-type StartAuthRequest struct {
-	BunkerURL string `json:"bunker_url"`
-}
-
 // StartAuthResponse is the response for starting auth
 type StartAuthResponse struct {
 	ChallengeID  string `json:"challenge_id"`
@@ -175,123 +170,11 @@ type StartAuthResponse struct {
 	ExpiresAt    int64  `json:"expires_at"`
 }
 
-// StartNIP46Auth initiates NIP-46 authentication
-func (h *Handler) StartNIP46Auth(w http.ResponseWriter, r *http.Request) {
-	h.logger.Debug("Starting NIP-46 auth")
-
-	var req StartAuthRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errors.BadRequest("INVALID_INPUT", "invalid request body").WriteResponse(w)
-		return
-	}
-
-	if req.BunkerURL == "" {
-		errors.BadRequest("VALIDATION_FAILED", "bunker_url is required").WriteResponse(w)
-		return
-	}
-
-	// Create auth challenge
-	challenge, err := h.auth.CreateAuthChallenge(r.Context(), req.BunkerURL)
-	if err != nil {
-		if stderrors.Is(err, auth.ErrInvalidBunkerURL) {
-			h.logger.Debug("Rejected auth request", zap.Error(err))
-			errors.BadRequest("VALIDATION_FAILED", err.Error()).WriteResponse(w)
-			return
-		}
-		h.logger.Error("Failed to create auth challenge", zap.Error(err))
-		errors.InternalError("INTERNAL_ERROR", "failed to start authentication").WriteResponse(w)
-		return
-	}
-
-	h.respondJSON(w, http.StatusOK, StartAuthResponse{
-		ChallengeID:  challenge.ID,
-		Challenge:    challenge.Challenge,
-		BunkerPubkey: challenge.BunkerPubkey,
-		RelayURL:     challenge.RelayURL,
-		ExpiresAt:    challenge.ExpiresAt,
-	})
-}
-
-// VerifyAuthRequest is the request body for verifying auth
-type VerifyAuthRequest struct {
-	ChallengeID     string `json:"challenge_id"`
-	SignedEventJSON string `json:"signed_event"`
-}
-
 // VerifyAuthResponse is the response for successful auth
 type VerifyAuthResponse struct {
 	Token     string `json:"token"`
 	UserID    string `json:"user_id"`
 	ExpiresAt int64  `json:"expires_at"`
-}
-
-// VerifyNIP46Auth verifies a NIP-46 signature and creates session
-func (h *Handler) VerifyNIP46Auth(w http.ResponseWriter, r *http.Request) {
-	h.logger.Debug("Verifying NIP-46 auth")
-
-	var req VerifyAuthRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errors.BadRequest("INVALID_INPUT", "invalid request body").WriteResponse(w)
-		return
-	}
-
-	if req.ChallengeID == "" || req.SignedEventJSON == "" {
-		errors.BadRequest("VALIDATION_FAILED", "challenge_id and signed_event are required").WriteResponse(w)
-		return
-	}
-
-	// Verify signature and create session
-	session, err := h.auth.VerifyAuthSignature(r.Context(), req.ChallengeID, req.SignedEventJSON)
-	if err != nil {
-		h.logger.Warn("Auth verification failed", zap.Error(err))
-		errors.Unauthorized("AUTH_INVALID", "authentication failed").WriteResponse(w)
-		return
-	}
-
-	h.logger.Info("User authenticated successfully", zap.String("user_id", session.UserID))
-
-	h.respondJSON(w, http.StatusOK, VerifyAuthResponse{
-		Token:     session.Token,
-		UserID:    session.UserID,
-		ExpiresAt: session.ExpiresAt.Unix(),
-	})
-}
-
-// ConnectBunkerRequest is the request to connect via bunker
-type ConnectBunkerRequest struct {
-	ChallengeID string `json:"challenge_id"`
-}
-
-// ConnectToBunker initiates the bunker connection flow
-func (h *Handler) ConnectToBunker(w http.ResponseWriter, r *http.Request) {
-	h.logger.Debug("Connecting to bunker")
-
-	var req ConnectBunkerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errors.BadRequest("INVALID_INPUT", "invalid request body").WriteResponse(w)
-		return
-	}
-
-	if req.ChallengeID == "" {
-		errors.BadRequest("VALIDATION_FAILED", "challenge_id is required").WriteResponse(w)
-		return
-	}
-
-	// Connect to bunker and get session
-	session, err := h.auth.ConnectToBunker(r.Context(), req.ChallengeID)
-	if err != nil {
-		h.logger.Error("Bunker connection failed", zap.Error(err))
-		errors.InternalError("INTERNAL_ERROR", "bunker connection failed").WriteResponse(w)
-		return
-	}
-
-	h.logger.Info("Connected to bunker successfully", zap.String("user_id", session.UserID))
-
-	h.respondJSON(w, http.StatusOK, VerifyAuthResponse{
-		Token:     session.Token,
-		UserID:    session.UserID,
-		ExpiresAt: session.ExpiresAt.Unix(),
-	})
 }
 
 // Logout invalidates a session
