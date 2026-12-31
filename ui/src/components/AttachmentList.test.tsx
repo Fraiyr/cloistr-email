@@ -15,7 +15,7 @@ const clicked: string[] = []
 beforeEach(() => {
   clicked.length = 0
   revoke.mockClear()
-  URL.createObjectURL = () => 'blob:x'
+  URL.createObjectURL = (b) => { types.push((b as Blob).type); return 'blob:x' }
   URL.revokeObjectURL = revoke
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
     clicked.push(this.download)
@@ -27,7 +27,17 @@ const show = () =>
   render(<AttachmentList emailId="e1" signer={undefined as never} attachments={[{ attachment_id: 'a1', filename: 'f.pdf' }]} />)
 const button = () => screen.getByRole('button', { name: 'Download f.pdf' }) as HTMLButtonElement
 
+const types: string[] = []
+
 describe('attachment download', () => {
+  it('never opens as a page of Mail, whatever type the sender gave', async () => {
+    types.length = 0
+    answer = async () => ({ data: { data_base64: btoa('<script>'), content_type: 'text/html' } })
+    show()
+    fireEvent.click(button())
+    await waitFor(() => expect(types).toEqual(['application/octet-stream']))
+  })
+
   it('shows progress, ignores a second press, then saves the file', async () => {
     let finish = (_: { data: Record<string, unknown> }) => {}
     answer = () => new Promise((r) => { finish = r })

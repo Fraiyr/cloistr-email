@@ -20,7 +20,7 @@ export default function AttachmentList({ emailId, attachments, signer }: Props) 
     setErrors(({ [attachmentId]: _, ...rest }) => rest)
     try {
       const file = await fetchAttachment(emailId, { attachment_id: attachmentId, filename }, signer)
-      saveFile(file.data_base64, file.content_type, file.filename)
+      saveFile(file.data_base64, file.filename)
     } catch (err) {
       const message = err instanceof ReaderError ? err.message : 'Download failed. Check your connection and try again.'
       setErrors((e) => ({ ...e, [attachmentId]: message }))

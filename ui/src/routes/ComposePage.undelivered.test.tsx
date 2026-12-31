@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+/** What the sender sees when a message did not reach everybody, or nobody. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AxiosError, AxiosHeaders } from 'axios'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { claimDrafts } from '../lib/draft-autosave'
+
+const send = vi.hoisted(() => vi.fn())
+vi.mock('@cloistr/auth', async (orig) => ({ ...(await orig<typeof import('@cloistr/auth')>()), useNostrAuth: () => ({ signer: null }) }))
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  emailAPI: { send, createDraft: async () => ({ data: { id: 'd1', updated_at: '' } }), deleteDraft: async () => ({ data: {} }) },
+  keyAPI: { discover: async (email: string) => ({ data: { email, found: false } }) },
+  encryptionAPI: { getCapabilities: async () => ({ data: { preferred_mode: 'none' } }) },
+}))
+import ComposePage from './ComposePage'
+import UndeliveredNotice from '../components/UndeliveredNotice'
+
+beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+  claimDrafts('me')
+  send.mockReset()
+})
+afterEach(cleanup)
+
+async function write() {
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/compose']}>
+        <Routes>
+          <Route path="/compose" element={<ComposePage />} />
+          <Route path="/inbox" element={<><p>the inbox</p><UndeliveredNotice /></>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  fireEvent.change(screen.getByPlaceholderText('recipient@example.com'), { target: { value: 'bob@a.test' } })
+  fireEvent.change(screen.getByPlaceholderText('Email subject'), { target: { value: 'Hi' } })
+  fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'Hello' } })
+  fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+}
+
+describe('a message that did not arrive', () => {
+  it('for some: counts as sent, and names who did not get it and why', async () => {
+    send.mockResolvedValue({ data: { status: 'sent', recipient_results: [
+      { email: 'bob@a.test', success: true, encrypted: false },
+      { email: 'eve@b.test', success: false, encrypted: false, error: 'their mail server asked us to try again later' },
+    ] } })
+    await write()
+    await screen.findByText('the inbox')
+    const notice = screen.getByRole('alert')
+    expect(notice.textContent).toContain('eve@b.test: their mail server asked us to try again later')
+    expect(notice.textContent).not.toContain('bob@a.test')
+    fireEvent.click(screen.getByText('Got it'))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('for nobody: stays here with the text and the reason', async () => {
+    const config = { headers: new AxiosHeaders() }
+    const message = 'Your message was not sent. bob@a.test: their mail server asked us to try again later. Try again in about 15 minutes.'
+    send.mockRejectedValue(new AxiosError('422', 'ERR', config, null, { status: 422, statusText: '', headers: {}, config, data: { code: 'DELIVERY_FAILED', message } }))
+    await write()
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.getByDisplayValue('Hello')).toBeTruthy()
+  })
+
+  it('for everybody it did: nothing extra is said', async () => {
+    send.mockResolvedValue({ data: { status: 'sent', recipient_results: [{ email: 'bob@a.test', success: true, encrypted: false }] } })
+    await write()
+    await screen.findByText('the inbox')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})

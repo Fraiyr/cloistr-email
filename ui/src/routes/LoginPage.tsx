@@ -30,7 +30,7 @@ import { useLoginWithSigner } from '../hooks/useLoginWithSigner'
 import { SIGNER_URL, SIGNER_HOST } from '../lib/serviceConfig'
 
 export const FEATURES = [
-  { icon: '🔑', title: 'Your keys, your inbox', body: 'Your Nostr identity is your login. No passwords to leak, no account to lose.' },
+  { icon: '🔑', title: 'Your keys, your inbox', body: 'Your Nostr key is your identity. Sign in with a username and password, or with your own signer.' },
   { icon: '🔒', title: 'Encryption when you want it', body: 'Messages start as ordinary email. When you write to someone with a Nostr identity, you can choose to end-to-end encrypt the message in Compose.' },
   { icon: '✉️', title: 'Real email, too', body: 'Send and receive with the rest of the world over SMTP. One address for Nostr, email, and Lightning.' },
 ]
