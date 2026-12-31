@@ -3,6 +3,7 @@ package transport
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"strings"
@@ -17,11 +18,14 @@ import (
 // the whole message and hangs up before it answers; "mute" takes it and says
 // nothing; "cut" hangs up instead of asking for the message; "silent" never
 // greets; "later" and "no" answer the finished message with 451 and 554. It
-// always refuses nobody@ for good and busy@ for now.
+// always refuses nobody@ for good and busy@ for now. "tls" offers encryption
+// with cert; "broken" offers it and then fails.
 type fakeMX struct {
 	addr string
 	mu   sync.Mutex
 	took []string // recipients of the messages it has in full
+	cert tls.Certificate
+	safe bool // the last message came over an encrypted connection
 }
 
 func (f *fakeMX) has() string {
@@ -60,6 +64,7 @@ func (f *fakeMX) talk(c net.Conn, how string, over <-chan struct{}) {
 	r := bufio.NewReader(c)
 	say := func(s string) { _, _ = c.Write([]byte(s + "\r\n")) }
 	var to []string
+	encrypted := false
 	say("220 hi")
 	for {
 		line, err := r.ReadString('\n')
@@ -67,6 +72,20 @@ func (f *fakeMX) talk(c net.Conn, how string, over <-chan struct{}) {
 			return
 		}
 		switch {
+		case strings.HasPrefix(line, "EHLO") && !encrypted && (how == "tls" || how == "broken"):
+			say("250-hi\r\n250 STARTTLS")
+		case strings.HasPrefix(line, "STARTTLS"):
+			say("220 go")
+			if how == "broken" {
+				say("this is not TLS")
+				return
+			}
+			s := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{f.cert}})
+			if s.Handshake() != nil {
+				return
+			}
+			c, encrypted = s, true
+			r.Reset(c)
 		case strings.HasPrefix(line, "RCPT TO:<nobody@"):
 			say("550 5.1.1 No such user")
 		case strings.HasPrefix(line, "RCPT TO:<busy@"):
@@ -98,6 +117,7 @@ func (f *fakeMX) talk(c net.Conn, how string, over <-chan struct{}) {
 			}
 			f.mu.Lock()
 			f.took = append(f.took, to...)
+			f.safe = encrypted
 			f.mu.Unlock()
 			if how == "drop" {
 				return
@@ -130,8 +150,9 @@ func sendTo(t *testing.T, limit time.Duration, mx map[string][]*fakeMX, to ...st
 		}
 		return hosts, nil
 	}
-	tr.toHost = func(ctx context.Context, addr, from string, to []string, m []byte) error {
-		return tr.sendToHost(ctx, strings.TrimSuffix(addr, ":25"), from, to, m)
+	tr.tlsPolicy = func(context.Context, string) *stsPolicy { return nil }
+	tr.toHost = func(ctx context.Context, addr string, rule tlsRule, from string, to []string, m []byte) error {
+		return tr.sendToHost(ctx, strings.TrimSuffix(addr, ":25"), rule, from, to, m)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()

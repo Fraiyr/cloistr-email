@@ -20,7 +20,10 @@ var errNIP05Internal = errors.New("NIP-05 domain is not a public address")
 // IP literals (including odd forms like 0x7f.1), single-label names, and the
 // local/cluster suffixes. A port in the domain is refused too: NIP-05 is
 // always https on 443.
-func checkNIP05Domain(domain string) error {
+func checkNIP05Domain(domain string) error { return CheckPublicDomain(domain) }
+
+// CheckPublicDomain is checkNIP05Domain for other lookups by domain.
+func CheckPublicDomain(domain string) error {
 	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
 	if d == "" || strings.ContainsAny(d, ":[]/\\@?#% ") {
 		return fmt.Errorf("%w: %q", errNIP05Internal, domain)
