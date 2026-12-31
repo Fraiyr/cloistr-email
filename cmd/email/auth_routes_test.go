@@ -183,13 +183,11 @@ func TestSignerTokenLifecycleThroughRouter(t *testing.T) {
 // publicRoutes work without a session. Any other route must refuse without one
 // and accept a valid one.
 var publicRoutes = map[string]bool{
-	"GET /health":                       true,
-	"GET /ready":                        true,
-	"POST /api/v1/auth/nip46/challenge": true,
-	"POST /api/v1/auth/nip46/verify":    true,
-	"GET /api/v1/auth/challenge":        true,
-	"POST /api/v1/auth/verify":          true,
-	"GET /api/v1/relays/prefs":          true,
+	"GET /health":                true,
+	"GET /ready":                 true,
+	"GET /api/v1/auth/challenge": true,
+	"POST /api/v1/auth/verify":   true,
+	"GET /api/v1/relays/prefs":   true,
 }
 
 func TestEveryRouteChecksItsCaller(t *testing.T) {
@@ -234,4 +232,42 @@ func status(router http.Handler, method, url, token string) (code int) {
 		}
 	}()
 	return call(router, method, url, token, nil).Code
+}
+
+// A session comes from /auth/verify alone.
+func TestNoOtherWayToSignIn(t *testing.T) {
+	router, _ := newAuthRouter(t, "")
+	for _, path := range []string{"/api/v1/auth/nip46/verify", "/api/v1/auth/nip46/challenge"} {
+		require.Equal(t, http.StatusNotFound, call(router, "POST", path, "", []byte(`{}`)).Code, path)
+	}
+}
+
+// A signature made for another site or request does not sign in here.
+func TestSignInIsForThisAddress(t *testing.T) {
+	router, _ := newAuthRouter(t, "")
+	const own = "https://example.com/api/v1/auth/verify" // httptest's host
+	for name, tc := range map[string]struct {
+		tags nostr.Tags
+		want int
+	}{
+		"ours":                                {nostr.Tags{{"u", own}, {"method", "POST"}}, http.StatusOK},
+		"another site":                        {nostr.Tags{{"u", "https://evil.example/api/v1/auth/verify"}, {"method", "POST"}}, http.StatusUnauthorized},
+		"another path":                        {nostr.Tags{{"u", "https://example.com/api/v2/email"}, {"method", "POST"}}, http.StatusUnauthorized},
+		"another method":                      {nostr.Tags{{"u", own}, {"method", "GET"}}, http.StatusUnauthorized},
+		"not an address":                      {nostr.Tags{{"u", "::"}}, http.StatusUnauthorized},
+		"neither, as @cloistr/ui signs today": {nil, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ch struct{ Challenge, Nonce string }
+			require.NoError(t, json.Unmarshal(call(router, "GET", "/api/v1/auth/challenge", "", nil).Body.Bytes(), &ch))
+			content, err := json.Marshal(map[string]string{"challenge": ch.Challenge, "nonce": ch.Nonce})
+			require.NoError(t, err)
+			ev := nostr.Event{Kind: 27235, CreatedAt: nostr.Now(), Tags: append(nostr.Tags{{"challenge", ch.Challenge}}, tc.tags...), Content: string(content)}
+			require.NoError(t, ev.Sign(nostr.GeneratePrivateKey()))
+			body, err := json.Marshal(map[string]any{"signedEvent": ev})
+			require.NoError(t, err)
+			w := call(router, "POST", "/api/v1/auth/verify", "", body)
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+		})
+	}
 }

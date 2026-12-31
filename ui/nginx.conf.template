@@ -57,6 +57,15 @@ server {
     # must never be served from cache after a deploy.
     location / {
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # Only Mail's own scripts run, whatever a message manages to inject.
+        # 'wasm-unsafe-eval' is for libsodium, which encrypts attachments: without
+        # it no encrypted file can be sent or opened. It allows no script or eval.
+        # Message frames (srcdoc) inherit this policy on top of their own, so
+        # img-src has to allow https: for "Show images"; pictures of people come
+        # from any host too. connect-src: relays, signers and file servers are
+        # the user's choice. Styles are inline in the shared components and in
+        # messages. No other app shows Mail in a frame.
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'" always;
         try_files $uri $uri/ /index.html;
     }
 
