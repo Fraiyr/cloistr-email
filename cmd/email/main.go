@@ -490,8 +490,6 @@ func buildRouter(
 
 	// Authentication endpoints
 	authRoutes := v1.PathPrefix("/auth").Subrouter()
-	authRoutes.HandleFunc("/nip46/challenge", apiHandler.StartNIP46Auth).Methods("POST")
-	authRoutes.HandleFunc("/nip46/verify", apiHandler.VerifyNIP46Auth).Methods("POST")
 	authRoutes.Handle("/logout", apiHandler.AuthMiddleware(http.HandlerFunc(apiHandler.Logout))).Methods("POST")
 
 	// RFC-004: client-side signing endpoints (backend verifies only; no server-side key).

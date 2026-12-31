@@ -231,8 +231,8 @@ Key metrics:
 
 ### Authentication
 
-- `POST /api/v1/auth/nip46/challenge` - Start NIP-46 auth
-- `POST /api/v1/auth/nip46/verify` - Verify NIP-46 signature
+- `GET /api/v1/auth/challenge` - Get a sign-in challenge
+- `POST /api/v1/auth/verify` - Sign in with the signed challenge
 - `POST /api/v1/auth/logout` - Logout session
 
 ### Emails
