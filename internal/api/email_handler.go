@@ -186,6 +186,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		// register/verify their @cloistr.xyz address or is sending from an
 		// address they don't own) — return 4xx, not 500.
 		var rateLimited *email.RateLimitError
+		var undelivered *transport.DeliveryError
 		switch {
 		case stderrors.Is(err, identity.ErrNoUnifiedAddress),
 			stderrors.Is(err, identity.ErrAddressNotVerified):
@@ -219,6 +220,8 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		// believing it went out.
 		case stderrors.Is(err, transport.ErrServerEncryption):
 			errors.New("SERVER_ENCRYPTION_FAILED", "encryption failed, so the message was NOT sent; reconnect your signer or send without encryption", http.StatusUnprocessableEntity).WriteResponse(w)
+		case stderrors.As(err, &undelivered):
+			errors.New("DELIVERY_FAILED", undeliveredText(undelivered), http.StatusUnprocessableEntity).WriteResponse(w)
 		case stderrors.Is(err, email.ErrInvalidUploadAuth):
 			errors.BadRequest("INVALID_UPLOAD_AUTH", err.Error()).WriteResponse(w)
 		// Rate limits are transient: 429 + Retry-After so clients back off
@@ -272,6 +275,22 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.respondJSON(w, http.StatusOK, resp)
+}
+
+// undeliveredText says in plain words that nobody got the message, and why.
+func undeliveredText(e *transport.DeliveryError) string {
+	var b strings.Builder
+	b.WriteString("Your message was not sent.")
+	anyLater := false
+	for _, r := range e.Recipients {
+		reason, later := transport.Reason(r.Err)
+		anyLater = anyLater || later
+		fmt.Fprintf(&b, " %s: %s.", r.Address, strings.TrimRight(reason, "."))
+	}
+	if anyLater {
+		b.WriteString(" Try again in about 15 minutes.")
+	}
+	return b.String()
 }
 
 // sendTime bounds one send, attachments included.

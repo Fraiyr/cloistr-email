@@ -504,7 +504,7 @@ export default function ComposePage() {
       // Each saved draft is a message of its own.
       return sendOnce(draftParam ? `${draftKey}:${draftParam}` : draftKey, content, () => buildSend(mode))
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       clearDraft(draftKey)
       // The draft is now a sent message; hard-delete the server draft copy
       // (DELETE /email/drafts/{id}) rather than moving it to Trash.
@@ -512,7 +512,9 @@ export default function ComposePage() {
         emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
         serverDraftId.current = null
       }
-      navigate('/inbox')
+      const missed = (result.recipient_results ?? []).filter((r) => !r.success)
+      // Not a failed send: whoever got it must not get it twice.
+      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error })) } } : undefined)
     },
   })
   // The button says "Sending..." at once; a slow send says that it is alive.
