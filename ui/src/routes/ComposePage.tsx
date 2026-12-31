@@ -99,7 +99,7 @@ export default function ComposePage() {
   // the resumed draft has loaded (no saving over it before then).
   const serverDraftId = useRef<string | null>(draftParam)
   const serverDraftReady = useRef(!draftParam)
-  const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | null>(null)
+  const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | 'unsealed' | null>(null)
   // Whether the encryption mode is settled: taken from the user's preference,
   // a restored or resumed draft, or an explicit choice. Nothing is saved to
   // the server before then, so text typed while the page still sits on its
@@ -386,6 +386,7 @@ export default function ComposePage() {
   unsent.current = () => {
     const signature = (readSignature()).trim()
     const text = body.trim()
+    if (attachments.length > 0) return savedText.current === written ? 'saved-without-files' : 'unsaved'
     if (!to.trim() && !cc.trim() && !subject.trim() && (text === '' || text === `-- \n${signature}`)) return 'none'
     return savedText.current === written ? 'saved' : 'unsaved'
   }
@@ -418,7 +419,8 @@ export default function ComposePage() {
       const slow = setTimeout(() => setServerDraftStatus('saving'), 1000)
       try {
         let req = await buildServerDraft({ to, cc, subject, body, encryptionMode }, cmSigner)
-        if (!req && replacingPlain) {
+        const blanked = !req && replacingPlain
+        if (blanked) {
           req = { to: to.trim(), subject: '', body: '', encryption_mode: 'none' }
         }
         if (!req) return
@@ -429,6 +431,13 @@ export default function ComposePage() {
           serverDraftId.current = res.data.id
         }
         serverCopyPlain.current = req.encryption_mode === 'none' && (req.body !== '' || req.subject !== '')
+        if (blanked) {
+          // The server holds nothing of the message now; this page does.
+          savedText.current = null
+          onServer.current = null
+          setServerDraftStatus('unsealed')
+          return
+        }
         setServerDraftStatus('saved')
         savedText.current = written
         // Unless something was typed meanwhile, the readable copy here has done
@@ -654,7 +663,7 @@ export default function ComposePage() {
 
       {serverDraftStatus && (
         <p className="text-xs text-muted-foreground" role="status">
-          {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
+          {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : serverDraftStatus === 'unsealed' ? 'Not saved in Drafts: your signer cannot encrypt it. It is only on this page.' : 'Draft could not be saved to the server; it is kept in this browser'}
         </p>
       )}
       <NoAddressNotice />
@@ -942,6 +951,12 @@ export default function ComposePage() {
             </label>
           </div>
         </div>
+
+        {encryptionMode !== 'none' && (
+          <p className="mb-4 text-sm text-cloistr-text-muted">
+            The way between the mail servers is encrypted if the other server supports it. Your message text is encrypted either way; the addresses and an unprotected subject are not.
+          </p>
+        )}
 
         {treatEncrypted && subjectReadable && (
           <div role="alert" className="mb-4 p-4 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">

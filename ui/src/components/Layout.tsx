@@ -279,11 +279,18 @@ export default function Layout() {
               if (isAccountReplaced()) return
               const unsent = unsentState()
               if (unsent === 'unsaved' && !confirm('Your message is not saved yet. Sign out and lose it?')) return
+              if (unsent === 'saved-without-files' && !confirm('Your message is saved in Drafts, but the attached files are not. Sign out and lose the files?')) return
               // Saved drafts can hold decrypted text: none survive sign-out.
               clearAllDrafts()
               endServerSession()
               logout()
-              navigate('/login', unsent === 'saved' ? { state: { notice: 'Your message is saved in Drafts.' } } : undefined)
+              const notice = {
+                none: null,
+                unsaved: null,
+                saved: 'Your message is saved in Drafts.',
+                'saved-without-files': 'Your message is saved in Drafts. The attached files are not.',
+              }[unsent]
+              navigate('/login', notice ? { state: { notice } } : undefined)
             },
           }}
         />

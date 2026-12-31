@@ -73,7 +73,8 @@ func TestEncryptionToOtherMailServers(t *testing.T) {
 			}
 			tr.resolveMX = func(context.Context, string) ([]string, error) { return []string{"mx1"}, nil }
 			tr.tlsPolicy = func(context.Context, string) *stsPolicy { return c.policy }
-			tr.toHost = func(ctx context.Context, _ string, rule tlsRule, from string, to []string, m []byte) error {
+			tr.toHost = func(ctx context.Context, _ string, rule hostRule, from string, to []string, m []byte) error {
+				rule.ours = true // it is on this machine
 				rule.roots = x509.NewCertPool()
 				if c.trusted {
 					rule.roots = roots

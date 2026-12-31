@@ -22,8 +22,10 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 )
 
-// tlsRule says what a connection to another mail server must be.
-type tlsRule struct {
+// hostRule says what a connection to another mail server must be.
+type hostRule struct {
+	// ours: the server is our own, and may have an address inside our network.
+	ours       bool
 	verified   bool // the domain asks for a verified certificate
 	noFallback bool // never send without encryption after encrypting failed
 
@@ -32,7 +34,7 @@ type tlsRule struct {
 
 // startTLS encrypts the connection if the server offers it. The result is a
 // label of metrics.OutboundTLSTotal.
-func startTLS(client *smtp.Client, host string, rule tlsRule) (result string, err error) {
+func startTLS(client *smtp.Client, host string, rule hostRule) (result string, err error) {
 	if ok, _ := client.Extension("STARTTLS"); !ok {
 		if rule.verified {
 			return "refused", fmt.Errorf("%w: %s offers no encryption", errTLSPolicy, host)

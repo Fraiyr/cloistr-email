@@ -9,6 +9,8 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 )
 
 // NotDelivered is one recipient a message did not reach.
@@ -156,6 +158,8 @@ func Reason(err error) (text string, later bool) {
 	switch {
 	case errors.Is(err, ErrNotKnown):
 		return "their mail server did not confirm it. It may have arrived. Ask before you send it again", false
+	case errors.Is(err, encryption.ErrNotPublic):
+		return "their domain names a mail server that cannot be reached from the internet", false
 	case errors.Is(err, errTLSPolicy):
 		return "their domain accepts mail only over a verified encrypted connection, and their mail server could not give one", true
 	case errors.Is(err, errTLS):

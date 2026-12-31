@@ -2,7 +2,7 @@
  * Whether the page holds a message that has not been sent, for a sign-out to
  * ask about. Compose reports it; nothing else on the page has unsaved text.
  */
-export type Unsent = 'none' | 'saved' | 'unsaved'
+export type Unsent = 'none' | 'saved' | 'saved-without-files' | 'unsaved'
 
 let report: (() => Unsent) | null = null
 

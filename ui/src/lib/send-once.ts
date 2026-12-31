@@ -4,10 +4,18 @@ import { DRAFT_KEY_PREFIX, draftsOwner } from './draft-autosave'
 
 /** Nobody can say yet whether the message went out. */
 export class SendUncertainError extends Error {
-  /** serverAsked: the server itself cannot say, so asking it again is no use. */
-  constructor(readonly serverAsked = false) {
+  /** nobodyKnows: the server itself cannot say, so asking it again is no use. */
+  constructor(readonly nobodyKnows = false) {
     super('We could not confirm whether your message was sent. Look in Sent before you send it again.')
     this.name = 'SendUncertainError'
+  }
+}
+
+/** The server is still at it: not failed, and not in Sent yet either. */
+export class StillSendingError extends Error {
+  constructor(message = 'Your message is still being sent. This can take a few minutes. Press Send again later to see whether it went out; it will not be sent twice.') {
+    super(message)
+    this.name = 'StillSendingError'
   }
 }
 
@@ -49,13 +57,13 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** What became of a send without an answer. Null: it did not go out. */
 async function outcome(id: string, everyMs: number, tries: number): Promise<SendEmailResponse | null> {
   let none = 0
-  let asked = false
+  let pending = false
   for (let i = 0; i < tries; i++) {
     await pause(everyMs)
     try {
       const { data } = await emailAPI.sendState(id)
-      asked = true
-      if (data.state === 'unknown') break
+      if (data.state === 'unknown') throw new SendUncertainError(true)
+      pending = data.state === 'pending'
       if (data.state === 'sent' && data.result) return data.result
       // The request itself may still be on its way: believe the second one.
       if (data.state === 'none' && ++none > 1) return null
@@ -63,21 +71,23 @@ async function outcome(id: string, everyMs: number, tries: number): Promise<Send
       if (!isAxiosError(err)) throw err // somebody else signed in
     }
   }
-  throw new SendUncertainError(asked)
+  if (pending) throw new StillSendingError()
+  throw new SendUncertainError()
 }
 
 /**
- * As outcome(). When the server cannot say, the attempt is over: the user is
- * told to look in Sent, and the next press is a message of its own. Otherwise a
- * send that never ends would stand in the way of every later one. When the
- * server was not reached, the attempt stays: it will know once it answers, and
- * a new id could send the message twice.
+ * As outcome(). When the server says that nobody can know, the attempt is over:
+ * the user is told to look in Sent, and the next press is a message of its own.
+ * Otherwise a send that never ends would stand in the way of every later one.
+ * While it is still running, or the server was not reached, the attempt stays: a
+ * new id could send the message twice. The server calls no send running for more
+ * than six minutes, so this ends.
  */
 async function settle(draftKey: string, id: string, everyMs: number, tries: number): Promise<SendEmailResponse | null> {
   try {
     return await outcome(id, everyMs, tries)
   } catch (err) {
-    if (err instanceof SendUncertainError && err.serverAsked) saveAttempt(draftKey, null)
+    if (err instanceof SendUncertainError && err.nobodyKnows) saveAttempt(draftKey, null)
     throw err
   }
 }
@@ -103,7 +113,10 @@ export async function sendOnce(
   if (attempt?.open && attempt.content !== content) {
     // Changed since a try nobody answered. The server knows only the id, and
     // would answer for the earlier text.
-    const earlier = await settle(draftKey, attempt.id, everyMs, tries)
+    const earlier = await settle(draftKey, attempt.id, everyMs, tries).catch((err: unknown) => {
+      if (!(err instanceof StillSendingError)) throw err
+      throw new StillSendingError('An earlier version of this message is still being sent, so this one was not. Press Send again in a few minutes.')
+    })
     saveAttempt(draftKey, null)
     if (earlier) {
       throw new Error('An earlier version of this message was already sent; it is in Sent. Press Send again to send this version too.')
