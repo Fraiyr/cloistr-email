@@ -347,7 +347,10 @@ func main() {
 		Addr:         cfg.ListenAddr,
 		Handler:      router,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		// Longer than nginx waits (60 s), so nginx decides. Cutting an answer off
+		// does not stop the work: a send that took 16 s went out, and the page
+		// would have been told it had failed.
+		WriteTimeout: 65 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 
