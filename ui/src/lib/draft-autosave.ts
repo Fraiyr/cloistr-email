@@ -82,6 +82,9 @@ function store(name: 'local' | 'session'): Storage | undefined {
  */
 let currentOwner: string | null = null
 
+/** Whose drafts this page saves right now. */
+export const draftsOwner = () => currentOwner
+
 /** Drafts are stored per account: another account's stay out of reach. */
 const slot = (key: string, owner: string) => `${key}@${owner}`
 

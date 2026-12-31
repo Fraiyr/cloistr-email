@@ -18,7 +18,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ComposeFields, ServerDraftRequest } from '../lib/server-draft'
-import { claimDrafts, loadDraft } from '../lib/draft-autosave'
+import { AxiosError, AxiosHeaders } from 'axios'
+import { claimDrafts, loadDraft, saveDraft } from '../lib/draft-autosave'
 
 const created: ServerDraftRequest[] = []
 const updated: Array<{ id: string; req: ServerDraftRequest }> = []
@@ -32,6 +33,9 @@ let canSeal = true
 let recipientHasKey = false
 let saveFails = false
 let draftGone = false
+let getStatus = 0
+let holdGet: Promise<void> | null = null
+let holdSave: Promise<void> | null = null
 
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
@@ -56,6 +60,7 @@ vi.mock('../lib/api', async (orig) => ({
     createDraft: async (req: ServerDraftRequest) => {
       if (saveFails) throw new Error('offline')
       created.push(req)
+      if (holdSave) await holdSave
       return { data: { id: 'srv-1', updated_at: '' } }
     },
     updateDraft: async (id: string, req: ServerDraftRequest) => (updated.push({ id, req }), { data: { id, updated_at: '' } }),
@@ -63,7 +68,15 @@ vi.mock('../lib/api', async (orig) => ({
     // Post-send draft cleanup now hard-deletes via DELETE /email/drafts/{id}
     // (ComposePage no longer calls emailAPI.delete for this).
     deleteDraft: async (id: string) => (deleted.push(id), { data: {} }),
-    get: async (id: string) => (fetched.push(id), { data: draftGone ? null : { id, to: ['resumed@cloistr.xyz'], subject: 'Resumed subject', body: 'Resumed body', is_encrypted: false } }),
+    get: async (id: string) => {
+      fetched.push(id)
+      if (holdGet) await holdGet
+      if (getStatus) {
+        const config = { headers: new AxiosHeaders() }
+        throw new AxiosError(String(getStatus), 'ERR', config, null, { status: getStatus, statusText: '', headers: {}, config, data: {} })
+      }
+      return { data: draftGone ? null : { id, to: ['resumed@cloistr.xyz'], subject: 'Resumed subject', body: 'Resumed body', is_encrypted: false } }
+    },
     send: async () => ({ data: { status: 'sent' } }),
   },
   keyAPI: {
@@ -83,6 +96,9 @@ beforeEach(() => {
   recipientHasKey = false
   saveFails = false
   draftGone = false
+  getStatus = 0
+  holdGet = null
+  holdSave = null
   localStorage.clear()
   sessionStorage.clear()
   claimDrafts('me')
@@ -251,5 +267,67 @@ describe('the copy on this device', () => {
     type('new message')
     await waitFor(() => expect(created).toHaveLength(2), WAIT)
     expect(updated).toHaveLength(0)
+  }, 30000)
+
+  async function savedAndLeft() {
+    await renderAt('/compose')
+    type('readable words')
+    await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    await waitFor(() => expect(loadDraft('email_draft_compose')).toMatchObject({ serverId: 'srv-1', body: '' }), WAIT)
+    cleanup()
+  }
+
+  it('a reload while the server is down keeps the draft, says so, and tries again', async () => {
+    await savedAndLeft()
+    getStatus = 503
+    await renderAt('/compose')
+    expect((await screen.findByText(/draft could not be opened/, {}, WAIT)).textContent).toBeTruthy()
+    expect(screen.getByPlaceholderText('Write your message...').matches(':disabled')).toBe(true)
+    expect(loadDraft('email_draft_compose')?.serverId).toBe('srv-1')
+    getStatus = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(subject()).toBe('Resumed subject'), WAIT)
+    expect(screen.queryByText(/could not be opened/)).toBeNull()
+    expect(screen.getByPlaceholderText('Write your message...').matches(':disabled')).toBe(false)
+    expect(created).toHaveLength(1)
+  }, 30000)
+
+  it('or starts a new message, leaving the saved draft in Drafts', async () => {
+    await savedAndLeft()
+    getStatus = 503
+    await renderAt('/compose')
+    fireEvent.click(await screen.findByRole('button', { name: 'Start a new message' }, WAIT))
+    type('something else')
+    await waitFor(() => expect(created).toHaveLength(2), WAIT)
+    expect(updated).toHaveLength(0)
+    expect(deleted).toHaveLength(0)
+  }, 30000)
+
+  it('nothing can be typed while the draft is being reopened', async () => {
+    await savedAndLeft()
+    let release = () => {}
+    holdGet = new Promise((r) => (release = r))
+    await renderAt('/compose')
+    expect(screen.getByPlaceholderText('Write your message...').matches(':disabled')).toBe(true)
+    release()
+    await waitFor(() => expect(subject()).toBe('Resumed subject'), WAIT)
+    expect(screen.getByPlaceholderText('Write your message...').matches(':disabled')).toBe(false)
+  }, 30000)
+
+  it("a save answered after the account changed leaves the new account's draft alone", async () => {
+    let release = () => {}
+    holdSave = new Promise((r) => (release = r))
+    await renderAt('/compose')
+    type('readable words')
+    await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    cleanup()
+    claimDrafts('bob')
+    const own = { to: '', cc: '', subject: 'bob own', body: 'x', encryptionMode: 'none' as const, showCc: false, savedAt: Date.now() }
+    saveDraft('email_draft_compose', own)
+    release()
+    await new Promise((r) => setTimeout(r, 200))
+    expect(loadDraft('email_draft_compose')).toMatchObject({ subject: 'bob own' })
+    claimDrafts('me')
+    expect(loadDraft('email_draft_compose')?.body).toBe('readable words')
   }, 30000)
 })

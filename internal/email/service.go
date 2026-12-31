@@ -180,6 +180,10 @@ func (s *Service) WithAttachmentSealing(sealer *blobseal.Sealer, auth blossom.Au
 // would have to go to Blossom without a sealer. It is skipped instead.
 var ErrAttachmentNotSealable = errors.New("attachment sealing is not configured; not storing the file on Blossom")
 
+// ErrEmailNotFound is returned when a mailbox has no such message. Any other
+// error says nothing about whether it exists.
+var ErrEmailNotFound = errors.New("email not found")
+
 // ErrNotInTrash is returned when a permanent-delete or restore operation is
 // attempted on a message that is not currently in Trash.
 var ErrNotInTrash = errors.New("message is not in Trash")
@@ -508,12 +512,12 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		}
 	}
 	if email == nil {
-		return nil, fmt.Errorf("email not found")
+		return nil, ErrEmailNotFound
 	}
 
 	// Verify ownership
 	if email.MailboxPubkey != userNpub {
-		return nil, fmt.Errorf("access denied")
+		return nil, ErrEmailNotFound // not theirs: say no more than that
 	}
 	email = asReceived(email)
 
