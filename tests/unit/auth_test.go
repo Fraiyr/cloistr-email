@@ -209,12 +209,12 @@ func TestValidateSession(t *testing.T) {
 	_ = sessionStore.SaveSession(ctx, expiredSession)
 
 	tests := []struct {
-		name          string
-		token         string
-		expectError   bool
-		errorMsg      string
-		expectedUser  string
-		checkDeleted  bool
+		name         string
+		token        string
+		expectError  bool
+		errorMsg     string
+		expectedUser string
+		checkDeleted bool
 	}{
 		{
 			name:         "valid session returns session data",

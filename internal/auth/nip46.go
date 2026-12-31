@@ -872,7 +872,3 @@ func generateRandomHex(length int) string {
 	rand.Read(bytes)
 	return hex.EncodeToString(bytes)
 }
-
-func generateSecureToken() string {
-	return generateRandomHex(32)
-}
