@@ -3,9 +3,6 @@ FROM node:22.23.3-alpine AS builder
 
 WORKDIR /app
 
-COPY package*.json .npmrc ./
-RUN npm ci
-
 COPY . .
 
 # Same-origin API in production: nginx proxies /api → backend, and the client
@@ -17,8 +14,8 @@ ENV VITE_API_URL=${VITE_API_URL}
 # Build identity for /version.json (@cloistr/vite-config buildVersionPlugin).
 # The shared kaniko template passes the three CI_* values as build-args.
 # CI=true makes the build refuse to finish without a commit instead of writing
-# "unknown". Declared after `npm ci` on purpose: CI=true changes how npm
-# installs, and a per-commit ARG before the install would break its layer cache.
+# "unknown". CI=true also changes how npm installs, so the install
+# below runs without it.
 # The build context is ui/, which has no .git, so a local build must pass
 # --build-arg CI_COMMIT_SHA=... (or --build-arg CI= to build anyway).
 ARG CI=true
@@ -26,7 +23,12 @@ ARG CI_COMMIT_SHA
 ARG CI_COMMIT_REF_NAME
 ARG CI_PIPELINE_ID
 
-RUN npm run build
+# One RUN on purpose: the CI builder (kaniko) stores a copy of what every RUN
+# leaves behind, also in stages that are thrown away. So install, build and delete
+# the packages in the same RUN.
+RUN env -u CI npm ci && \
+    npm run build && \
+    rm -rf ~/.npm node_modules
 
 # Runtime stage - use unprivileged nginx for OpenShift compatibility
 FROM nginxinc/nginx-unprivileged:1.31-alpine
