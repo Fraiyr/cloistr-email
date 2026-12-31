@@ -33,3 +33,25 @@ describe('nginx cache headers', () => {
     expect(root).toMatch(/try_files \$uri \$uri\/ \/index\.html;/)
   })
 })
+
+describe('content policy', () => {
+  const policy = /add_header Content-Security-Policy "([^"]*)" always;/.exec(block('/'))?.[1] ?? ''
+  const rule = (name: string) => policy.split('; ').find((r) => r.startsWith(`${name} `))
+
+  it('runs only the scripts Mail serves itself', () => {
+    expect(rule('script-src')).toBe("script-src 'self' 'wasm-unsafe-eval'") // wasm: attachment encryption
+    expect(rule('default-src')).toBe("default-src 'self'")
+    expect(rule('object-src')).toBe("object-src 'none'")
+    expect(rule('base-uri')).toBe("base-uri 'none'")
+  })
+
+  it('lets nobody else show Mail in a frame', () => {
+    expect(rule('frame-ancestors')).toBe("frame-ancestors 'self'")
+  })
+
+  it('leaves no script in index.html that the policy would stop', () => {
+    const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
+    expect(html.match(/<script(?![^>]*\ssrc="\/)[^>]*>/g)).toBeNull()
+    expect(html).not.toMatch(/\son\w+=/)
+  })
+})
