@@ -50,6 +50,8 @@ async function reAuthForKey(signer: SignerInterface): Promise<string> {
     tags: [
       ['challenge', challenge],
       ['nonce', nonce],
+      ['u', new URL(`${API_BASE}/auth/verify`, window.location.origin).href],
+      ['method', 'POST'],
     ],
     content: JSON.stringify({ challenge, nonce }),
     pubkey,
