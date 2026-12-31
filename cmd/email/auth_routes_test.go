@@ -241,3 +241,33 @@ func TestNoOtherWayToSignIn(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, call(router, "POST", path, "", []byte(`{}`)).Code, path)
 	}
 }
+
+// A signature made for another site or request does not sign in here.
+func TestSignInIsForThisAddress(t *testing.T) {
+	router, _ := newAuthRouter(t, "")
+	const own = "https://example.com/api/v1/auth/verify" // httptest's host
+	for name, tc := range map[string]struct {
+		tags nostr.Tags
+		want int
+	}{
+		"ours":                                {nostr.Tags{{"u", own}, {"method", "POST"}}, http.StatusOK},
+		"another site":                        {nostr.Tags{{"u", "https://evil.example/api/v1/auth/verify"}, {"method", "POST"}}, http.StatusUnauthorized},
+		"another path":                        {nostr.Tags{{"u", "https://example.com/api/v2/email"}, {"method", "POST"}}, http.StatusUnauthorized},
+		"another method":                      {nostr.Tags{{"u", own}, {"method", "GET"}}, http.StatusUnauthorized},
+		"not an address":                      {nostr.Tags{{"u", "::"}}, http.StatusUnauthorized},
+		"neither, as @cloistr/ui signs today": {nil, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ch struct{ Challenge, Nonce string }
+			require.NoError(t, json.Unmarshal(call(router, "GET", "/api/v1/auth/challenge", "", nil).Body.Bytes(), &ch))
+			content, err := json.Marshal(map[string]string{"challenge": ch.Challenge, "nonce": ch.Nonce})
+			require.NoError(t, err)
+			ev := nostr.Event{Kind: 27235, CreatedAt: nostr.Now(), Tags: append(nostr.Tags{{"challenge", ch.Challenge}}, tc.tags...), Content: string(content)}
+			require.NoError(t, ev.Sign(nostr.GeneratePrivateKey()))
+			body, err := json.Marshal(map[string]any{"signedEvent": ev})
+			require.NoError(t, err)
+			w := call(router, "POST", "/api/v1/auth/verify", "", body)
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+		})
+	}
+}
