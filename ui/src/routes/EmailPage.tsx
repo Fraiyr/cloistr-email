@@ -9,6 +9,7 @@ import { SenderCheckBadge } from '../lib/sender-check'
 import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
 import AttachmentList from '../components/AttachmentList'
+import DeliveryStatus from '../components/DeliveryStatus'
 import { useNostrAuth } from '@cloistr/auth'
 import { cachedProtectedSubject } from '../lib/protected-headers'
 import {
@@ -395,6 +396,8 @@ export default function EmailPage() {
               </form>
             )}
           </div>
+
+          <DeliveryStatus of={email.not_delivered} />
 
           {/* Decryption prompt */}
           {needsDecryption && (

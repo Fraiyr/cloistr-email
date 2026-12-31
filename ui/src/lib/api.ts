@@ -127,6 +127,14 @@ export interface Attachment {
   missing?: boolean          // the content was never saved; only the name is known
 }
 
+/** Somebody who has not got a sent message: still tried when trying_until is set. */
+export interface NotDelivered {
+  email: string
+  trying_until?: string
+  unknown?: boolean
+  error?: string
+}
+
 export interface Email {
   id: string
   message_id?: string
@@ -156,6 +164,7 @@ export interface Email {
   nostr_verified_at?: string
   direction?: 'sent' | 'received' | 'draft'
   own_addresses?: string[]   // the user's own addresses (detail view)
+  not_delivered?: NotDelivered[]
   // Conversations (R24-R29)
   thread_id?: string
   sender_check?: string
@@ -217,6 +226,7 @@ export interface ThreadMessage {
   sender_check?: string
   new_participant: boolean
   direction?: 'sent' | 'received' | 'draft'
+  not_delivered?: NotDelivered[]
   folder: string
   labels?: string[]
   attachments?: Attachment[]
@@ -286,6 +296,8 @@ export interface SendEmailResponse {
     encrypted: boolean
     /** Not confirmed: it may have arrived. */
     unknown?: boolean
+    /** Not delivered yet: Mail keeps trying. */
+    waiting?: boolean
     error?: string
   }[]
   error?: string

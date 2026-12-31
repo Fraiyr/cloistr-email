@@ -5,6 +5,8 @@ interface Undelivered {
   why?: string
   /** Not confirmed: it may have arrived. */
   unknown?: boolean
+  /** Not yet: Mail keeps trying by itself. */
+  waiting?: boolean
 }
 
 function People({ of }: { of: Undelivered[] }) {
@@ -26,9 +28,12 @@ export default function UndeliveredNotice() {
   const missed = (location.state as { undelivered?: Undelivered[] } | null)?.undelivered
   if (!missed?.length) return null
   const unknown = missed.filter((m) => m.unknown)
-  const refused = missed.filter((m) => !m.unknown)
+  const waiting = missed.filter((m) => m.waiting)
+  const refused = missed.filter((m) => !m.unknown && !m.waiting)
+  // Waiting alone is no fault, and nothing to do about.
+  const look = waiting.length === missed.length ? 'bg-cloistr-warning/10 border-cloistr-warning/40' : 'bg-cloistr-error/10 border-cloistr-error/40'
   return (
-    <div role="alert" className="mx-4 mb-2 p-3 bg-cloistr-error/10 border border-cloistr-error/40 rounded-lg text-sm text-cloistr-text">
+    <div role="alert" className={`mx-4 mb-2 p-3 border rounded-lg text-sm text-cloistr-text ${look}`}>
       {refused.length > 0 && (
         <>
           <p className="font-medium">Your message did not reach everyone:</p>
@@ -40,6 +45,13 @@ export default function UndeliveredNotice() {
         <>
           <p className={`font-medium ${refused.length > 0 ? 'mt-3' : ''}`}>We could not confirm that your message arrived:</p>
           <People of={unknown} />
+        </>
+      )}
+      {waiting.length > 0 && (
+        <>
+          <p className={`font-medium ${waiting.length < missed.length ? 'mt-3' : ''}`}>Not delivered yet:</p>
+          <People of={waiting} />
+          <p className="mt-1">We keep trying for two days. You do not need to send it again; if it does not work, you get a message in your inbox.</p>
         </>
       )}
       <button

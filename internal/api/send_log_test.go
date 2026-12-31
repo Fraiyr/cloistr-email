@@ -19,7 +19,8 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 )
 
-// relayRefusing is a mail server that knows everybody but nobody@.
+// relayRefusing is a mail server that knows everybody but nobody@, and has no
+// time for busy@.
 func relayRefusing(t *testing.T) (port int) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -46,6 +47,8 @@ func relayRefusing(t *testing.T) (port int) {
 						say("354 go")
 					case strings.HasPrefix(line, "RCPT TO:<nobody@"):
 						say("550 5.1.1 No such user")
+					case strings.HasPrefix(line, "RCPT TO:<busy@"):
+						say("450 4.2.1 Busy")
 					default:
 						text = false
 						say("250 ok")

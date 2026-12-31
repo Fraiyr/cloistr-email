@@ -4,6 +4,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 )
 
 // EncryptionModeRequest represents the encryption mode from API requests
@@ -143,6 +144,10 @@ type RecipientSendResult struct {
 	// may have arrived, so it must not be sent again unasked.
 	Unknown bool `json:"unknown,omitempty"`
 
+	// Waiting: not delivered yet, and Mail keeps trying. The sender need not do
+	// anything, and is told if it does not work.
+	Waiting bool `json:"waiting,omitempty"`
+
 	// Error message if this recipient failed
 	Error string `json:"error,omitempty"`
 }
@@ -210,6 +215,31 @@ type GetEmailResponseV2 struct {
 	// page needs both to work out who a reply goes to.
 	Direction    string   `json:"direction,omitempty"`
 	OwnAddresses []string `json:"own_addresses,omitempty"`
+
+	NotDelivered []NotDeliveredV2 `json:"not_delivered,omitempty"`
+}
+
+// NotDeliveredV2 is a recipient who has not got a sent message: still being
+// tried when TryingUntil is set, given up on when not.
+type NotDeliveredV2 struct {
+	Email       string `json:"email"`
+	TryingUntil string `json:"trying_until,omitempty"`
+	Unknown     bool   `json:"unknown,omitempty"` // it may have arrived
+	Error       string `json:"error,omitempty"`
+}
+
+func notDeliveredList(of []transport.Waiting) []NotDeliveredV2 {
+	var out []NotDeliveredV2
+	for _, w := range of {
+		n := NotDeliveredV2{Email: w.Address}
+		if w.Failed != nil {
+			n.Unknown, n.Error = w.Failed.Unknown, w.Failed.Why
+		} else {
+			n.TryingUntil = w.Until.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // EncryptionCapabilityResponse describes a user's encryption capabilities
@@ -348,6 +378,7 @@ type ThreadMessageResponse struct {
 	CreatedAt                string                 `json:"created_at"`
 	ReadAt                   string                 `json:"read_at,omitempty"`
 	Direction                string                 `json:"direction,omitempty"`
+	NotDelivered             []NotDeliveredV2       `json:"not_delivered,omitempty"`
 }
 
 // GetThreadResponse is the response for GET /email/thread/{id}.

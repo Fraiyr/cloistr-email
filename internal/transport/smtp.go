@@ -193,18 +193,8 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 		}
 	}
 
-	// Deliver based on mode
-	var missed []NotDelivered
-	switch t.config.DeliveryMode {
-	case DeliveryModeDirect:
-		missed = t.sendDirect(ctx, msg.encrypted(), msg.FromAddress, allRecipients, rawEmail)
-	case DeliveryModeHybrid:
-		missed = t.sendHybrid(ctx, msg.encrypted(), msg.FromAddress, allRecipients, rawEmail)
-	default: // DeliveryModeRelay
-		if err := t.sendViaSMTP(ctx, msg.FromAddress, allRecipients, rawEmail); err != nil {
-			missed = failures(allRecipients, err)
-		}
-	}
+	missed := t.deliver(ctx, msg.encrypted(), msg.FromAddress, allRecipients, rawEmail)
+	result.MessageID, result.Raw = msg.MessageID, rawEmail
 
 	why := make(map[string]error, len(missed))
 	for _, m := range missed {
@@ -230,7 +220,6 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 	// Sent, if only to some of them, or perhaps: reporting that as a failure
 	// would make the sender send again, and the others would get it twice.
 	result.Success = true
-	result.MessageID = msg.MessageID
 	for _, addr := range allRecipients {
 		if err := why[addr]; err != nil {
 			result.Recipients = append(result.Recipients, RecipientResult{Address: addr, Error: err, Unknown: errors.Is(err, ErrNotKnown)})
@@ -587,13 +576,22 @@ func writeAttachmentPart(sb *strings.Builder, att Attachment) {
 	}
 }
 
-// SendRaw delivers an already-serialized RFC 5322 message. Used by the outbound
-// queue worker, whose messages were built (and DKIM-signed) when they were
-// enqueued — re-building them here would produce a different message than the
-// one already accepted. A *DeliveryError names the recipients it did not reach;
-// the others have it. Those with ErrNotKnown must never be retried.
-func (t *SMTPTransport) SendRaw(ctx context.Context, from string, to []string, message []byte) error {
-	return t.sendViaSMTP(ctx, from, to, message)
+// SendQueued makes one more attempt at a message that was built and signed when
+// it was sent, and returns who did not get it.
+func (t *SMTPTransport) SendQueued(ctx context.Context, m *QueuedMessage) []NotDelivered {
+	return t.deliver(ctx, m.Encrypted, m.From, m.To, m.Raw)
+}
+
+// deliver hands a finished message over in the configured mode.
+func (t *SMTPTransport) deliver(ctx context.Context, encrypted bool, from string, to []string, message []byte) []NotDelivered {
+	switch t.config.DeliveryMode {
+	case DeliveryModeDirect:
+		return t.sendDirect(ctx, encrypted, from, to, message)
+	case DeliveryModeHybrid:
+		return t.sendHybrid(ctx, encrypted, from, to, message)
+	default: // DeliveryModeRelay
+		return failures(to, t.sendViaSMTP(ctx, from, to, message))
+	}
 }
 
 // sendViaSMTP hands the message to the configured relay. See submit for the error.
@@ -975,6 +973,8 @@ func (t *SMTPTransport) connect(ctx context.Context, addr, host string, ours boo
 		_ = conn.Close()
 		return nil, fmt.Errorf("failed to limit the connection: %w", err)
 	}
+	// A server that is stopping ends the conversation, and learns how it stood.
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()

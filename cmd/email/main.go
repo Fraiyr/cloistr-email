@@ -279,27 +279,25 @@ func main() {
 	// domains are enrolled in each provider's FBL programme.
 	fblHandler := transport.NewFBLHandler(db.DB(), logger)
 
-	// Outbound queue: durable store-and-forward for retries and the abuse
-	// ladder's throttle/hold rungs. Previously dead code — constructed here and
-	// drained by a worker so held messages are retained (not bounced) and
-	// released when a hold lifts.
-	outboundQueue := transport.NewOutboundQueue(db.DB(), transport.DefaultQueueConfig(), logger,
-		transport.WithPermanentFailureCallback(
-			func(ctx context.Context, m *transport.QueuedMessage, err error) {
-				// The queue row knows exactly who sent this, so no attribution
-				// guesswork is needed on this path.
-				if recErr := bounceHandler.RecordOutboundFailure(ctx, m.MessageID,
-					m.Metadata[transport.MetadataSenderPubkey], m.To, err); recErr != nil {
-					logger.Error("Failed to record outbound failure as bounce",
-						zap.String("message_id", m.MessageID), zap.Error(recErr))
-				}
-			}))
+	// Outbound queue: tries recipients again whose mail server asked for it, for
+	// two days, then tells the sender once. The abuse ladder's hold parks it.
+	outboundQueue := transport.NewOutboundQueue(db.DB(), logger)
+	outboundQueue.OnRefused(func(ctx context.Context, m *transport.QueuedMessage, address string, err error) {
+		// The row knows exactly who sent this, so no attribution guesswork is
+		// needed on this path.
+		if recErr := bounceHandler.RecordOutboundFailure(ctx, m.MessageID, m.SenderPubkey, []string{address}, err); recErr != nil {
+			logger.Error("Failed to record outbound failure as bounce",
+				zap.String("message_id", m.MessageID), zap.Error(recErr))
+		}
+	})
+	outboundQueue.OnGivenUp(emailSvc.TellGivenUp)
 	emailSvc.WithQueue(outboundQueue)
 	emailSvc.WithSendLog(db)
-	go outboundQueue.StartWorker(subscriberCtx, 30*time.Second, 20,
-		func(ctx context.Context, m *transport.QueuedMessage) error {
-			return smtpTransport.SendRaw(ctx, m.From, m.To, m.RawMessage)
-		})
+	queueDone := make(chan struct{})
+	go func() {
+		defer close(queueDone)
+		outboundQueue.Run(subscriberCtx, smtpTransport.SendQueued)
+	}()
 
 	// Detection ladder: the send gate answers "may this account send now?" from
 	// tier and rate limits, which cannot see the patterns that only emerge across
@@ -454,6 +452,13 @@ func main() {
 		if err := smtpServer.Stop(); err != nil {
 			logger.Error("SMTP server shutdown error", zap.Error(err))
 		}
+	}
+
+	// Its end began with stopSubscriber: how the attempts stood is recorded.
+	select {
+	case <-queueDone:
+	case <-ctx.Done():
+		logger.Warn("Stopped while a waiting message was being tried")
 	}
 
 	logger.Info("Shutdown complete")

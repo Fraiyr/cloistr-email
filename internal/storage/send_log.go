@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,4 +32,18 @@ func (p *PostgreSQL) PurgeSendLog(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("purge send log: %w", err)
 	}
 	return res.RowsAffected()
+}
+
+// SentSubject returns the subject on the sender's own Sent copy, or "" when
+// that copy is gone.
+func (p *PostgreSQL) SentSubject(ctx context.Context, mailboxPubkey, messageID string) (string, error) {
+	var subject string
+	err := p.db.QueryRowContext(ctx, `
+		SELECT subject FROM emails
+		WHERE mailbox_pubkey = $1 AND direction = 'sent' AND message_id = $2 AND deleted_at IS NULL`,
+		mailboxPubkey, messageID).Scan(&subject)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("sent subject: %w", err)
+	}
+	return subject, nil
 }

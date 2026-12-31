@@ -5,72 +5,64 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"go.uber.org/zap"
 )
 
-// QueuedMessage represents an email message in the outbound queue
-type QueuedMessage struct {
-	// ID is the unique identifier for this queued message
-	ID string `json:"id"`
+// The outbound queue holds messages for recipients whose mail server asked to
+// be tried later. Every message is tried at once when it is sent; only what is
+// left over comes here, already signed, for those recipients alone.
+//
+// A row is erased down to its outcome as soon as nobody is waited for: the text
+// goes at once, the row after QueueKept.
 
-	// MessageID is the email Message-ID header
-	MessageID string `json:"message_id"`
+const (
+	// QueueTries is how long a recipient is tried before Mail gives up.
+	QueueTries = 48 * time.Hour
+	// QueueKept is how long a finished row says what became of the message.
+	QueueKept = 30 * 24 * time.Hour
 
-	// From is the envelope sender
-	From string `json:"from"`
+	// attemptLimit bounds one attempt at one message.
+	attemptLimit = 5 * time.Minute
+	// attemptLost is when an attempt without a result cannot be running any
+	// more: its server was stopped.
+	attemptLost = attemptLimit + 5*time.Minute
+	// drainTime is how long attempts may go on once the server is stopping.
+	drainTime = 10 * time.Second
 
-	// To is the list of envelope recipients
-	To []string `json:"to"`
+	queueWorkers = 4
+	queuePoll    = 30 * time.Second
+)
 
-	// RawMessage is the complete RFC 5322 formatted message
-	RawMessage []byte `json:"raw_message"`
-
-	// Status is the current queue status
-	Status QueueStatus `json:"status"`
-
-	// Attempts is the number of delivery attempts made
-	Attempts int `json:"attempts"`
-
-	// MaxAttempts is the maximum number of attempts before giving up
-	MaxAttempts int `json:"max_attempts"`
-
-	// LastAttempt is when the last delivery attempt was made
-	LastAttempt *time.Time `json:"last_attempt,omitempty"`
-
-	// NextAttempt is when the next delivery attempt should be made
-	NextAttempt time.Time `json:"next_attempt"`
-
-	// LastError is the error from the last failed attempt
-	LastError string `json:"last_error,omitempty"`
-
-	// CreatedAt is when the message was queued
-	CreatedAt time.Time `json:"created_at"`
-
-	// Metadata contains optional metadata about the message
-	Metadata map[string]string `json:"metadata,omitempty"`
+// retryDelays are the waits after the first, second, ... attempt. The last one
+// repeats until QueueTries is over.
+var retryDelays = []time.Duration{
+	5 * time.Minute, 15 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour,
 }
 
 // QueueStatus represents the status of a queued message
 type QueueStatus string
 
 const (
-	// QueueStatusPending means the message is waiting to be sent
-	QueueStatusPending QueueStatus = "pending"
+	// QueueStatusWaiting is for a next attempt. The version before this
+	// one takes "pending" and "retry" rows and sends them another way, so neither
+	// is used: during a rollout or after a rollback it leaves these rows alone.
+	QueueStatusWaiting QueueStatus = "waiting"
 
-	// QueueStatusProcessing means the message is currently being sent
+	// QueueStatusProcessing means an attempt is running.
 	QueueStatusProcessing QueueStatus = "processing"
 
-	// QueueStatusSent means the message was successfully delivered
-	QueueStatusSent QueueStatus = "sent"
-
-	// QueueStatusFailed means the message permanently failed
+	// QueueStatusSent and QueueStatusFailed are over: everybody has it, or
+	// somebody in Failed does not.
+	QueueStatusSent   QueueStatus = "sent"
 	QueueStatusFailed QueueStatus = "failed"
-
-	// QueueStatusRetry means the message failed but will be retried
-	QueueStatusRetry QueueStatus = "retry"
 
 	// QueueStatusHeld means the abuse-control ladder has parked this message.
 	// Held messages are never dequeued for delivery until explicitly released,
@@ -79,430 +71,302 @@ const (
 	QueueStatusHeld QueueStatus = "held"
 )
 
-// MetadataSenderPubkey is the metadata key carrying the sending account's
-// pubkey, so the queue can be held/released per account without a schema change.
-const MetadataSenderPubkey = "sender_pubkey"
+// Undelivered is a recipient nobody tries any more, and why in plain words.
+type Undelivered struct {
+	Address string `json:"address"`
+	Why     string `json:"why"`
+	// Unknown: it may have arrived.
+	Unknown bool `json:"unknown,omitempty"`
+}
 
-// PermanentFailureCallback is called when a message permanently fails
-type PermanentFailureCallback func(ctx context.Context, msg *QueuedMessage, err error)
+// QueuedMessage is a message waiting for some of its recipients.
+type QueuedMessage struct {
+	ID        string
+	MessageID string
+	From      string
+	To        []string // those still waited for
+	Raw       []byte   // the complete signed RFC 5322 message
+	Status    QueueStatus
+	Attempts  int
+	CreatedAt time.Time
+
+	QueueMetadata
+}
+
+// QueueMetadata is what the metadata column holds.
+type QueueMetadata struct {
+	SenderPubkey string `json:"sender_pubkey"`
+	// Encrypted: never send this without an encrypted connection.
+	Encrypted bool          `json:"encrypted,omitempty"`
+	Failed    []Undelivered `json:"failed,omitempty"`
+	// Told: the sender has the notice about Failed.
+	Told bool `json:"told,omitempty"`
+}
 
 // OutboundQueue manages the persistent outbound email queue
 type OutboundQueue struct {
 	db     *sql.DB
 	logger *zap.Logger
 
-	// Configuration
-	maxAttempts   int
-	retryDelays   []time.Duration
-	processBatch  int
-	pollInterval  time.Duration
+	onRefused func(ctx context.Context, msg *QueuedMessage, address string, err error)
+	onGivenUp func(ctx context.Context, msg *QueuedMessage) error
 
-	// Optional callback for permanent failures (e.g., bounce recording)
-	onPermanentFailure PermanentFailureCallback
-}
-
-// OutboundQueueConfig contains configuration for the outbound queue
-type OutboundQueueConfig struct {
-	// MaxAttempts is the maximum number of delivery attempts (default: 5)
-	MaxAttempts int
-
-	// RetryDelays specifies the delay between retry attempts
-	// Default: [1m, 5m, 15m, 1h, 4h]
-	RetryDelays []time.Duration
-
-	// ProcessBatch is how many messages to process at once (default: 10)
-	ProcessBatch int
-
-	// PollInterval is how often to check for pending messages (default: 30s)
-	PollInterval time.Duration
-}
-
-// DefaultQueueConfig returns sensible defaults for the outbound queue
-func DefaultQueueConfig() *OutboundQueueConfig {
-	return &OutboundQueueConfig{
-		MaxAttempts: 5,
-		RetryDelays: []time.Duration{
-			1 * time.Minute,
-			5 * time.Minute,
-			15 * time.Minute,
-			1 * time.Hour,
-			4 * time.Hour,
-		},
-		ProcessBatch: 10,
-		PollInterval: 30 * time.Second,
-	}
-}
-
-// OutboundQueueOption configures an OutboundQueue
-type OutboundQueueOption func(*OutboundQueue)
-
-// WithPermanentFailureCallback sets the callback for permanent failures
-func WithPermanentFailureCallback(cb PermanentFailureCallback) OutboundQueueOption {
-	return func(q *OutboundQueue) {
-		q.onPermanentFailure = cb
-	}
+	poll, drain time.Duration // shorter in tests
 }
 
 // NewOutboundQueue creates a new outbound queue
-func NewOutboundQueue(db *sql.DB, config *OutboundQueueConfig, logger *zap.Logger, opts ...OutboundQueueOption) *OutboundQueue {
-	if config == nil {
-		config = DefaultQueueConfig()
-	}
-
-	q := &OutboundQueue{
-		db:           db,
-		logger:       logger,
-		maxAttempts:  config.MaxAttempts,
-		retryDelays:  config.RetryDelays,
-		processBatch: config.ProcessBatch,
-		pollInterval: config.PollInterval,
-	}
-
-	for _, opt := range opts {
-		opt(q)
-	}
-
-	return q
+func NewOutboundQueue(db *sql.DB, logger *zap.Logger) *OutboundQueue {
+	return &OutboundQueue{db: db, logger: logger, poll: queuePoll, drain: drainTime}
 }
 
-// Enqueue adds a message to the outbound queue
+// OnRefused sets what is called for each recipient given up on because of an
+// answer or its absence, never for one who may have the message.
+func (q *OutboundQueue) OnRefused(f func(ctx context.Context, msg *QueuedMessage, address string, err error)) {
+	q.onRefused = f
+}
+
+// OnGivenUp sets what tells the sender about msg.Failed, once nobody is waited
+// for any more. On an error it is called again later, and two servers may call
+// it for the same message, so it must be safe to repeat.
+func (q *OutboundQueue) OnGivenUp(f func(ctx context.Context, msg *QueuedMessage) error) {
+	q.onGivenUp = f
+}
+
+// CanWait reports whether a recipient missed because of err may be tried again
+// unasked: not after a final no, and never when the message may have arrived.
+func CanWait(err error) bool {
+	if err == nil || errors.Is(err, ErrNotKnown) {
+		return false
+	}
+	_, later := Reason(err)
+	return later
+}
+
+// Enqueue keeps a message that was just tried for the recipients in msg.To.
 func (q *OutboundQueue) Enqueue(ctx context.Context, msg *QueuedMessage) error {
-	if msg.ID == "" {
-		msg.ID = generateQueueID()
+	if len(msg.To) == 0 || len(msg.Raw) == 0 || msg.SenderPubkey == "" {
+		return errors.New("a queued message needs recipients, its text and its sender")
 	}
-	if msg.MaxAttempts == 0 {
-		msg.MaxAttempts = q.maxAttempts
-	}
-	msg.Status = QueueStatusPending
-	msg.CreatedAt = time.Now()
-	msg.NextAttempt = time.Now()
-
-	metadataJSON, err := json.Marshal(msg.Metadata)
+	msg.ID = uuid.NewString()
+	to, err := json.Marshal(msg.To)
 	if err != nil {
-		metadataJSON = []byte("{}")
+		return fmt.Errorf("failed to encode recipients: %w", err)
 	}
-
-	toJSON, err := json.Marshal(msg.To)
+	metadata, err := json.Marshal(msg.QueueMetadata)
 	if err != nil {
-		return fmt.Errorf("failed to marshal recipients: %w", err)
+		return fmt.Errorf("failed to encode metadata: %w", err)
 	}
-
-	query := `
-		INSERT INTO outbound_queue (
-			id, message_id, sender, recipients, raw_message,
-			status, attempts, max_attempts, next_attempt, created_at, metadata
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`
-
-	_, err = q.db.ExecContext(ctx, query,
-		msg.ID, msg.MessageID, msg.From, toJSON, msg.RawMessage,
-		msg.Status, msg.Attempts, msg.MaxAttempts, msg.NextAttempt,
-		msg.CreatedAt, metadataJSON,
-	)
+	// Times come from the database alone: the columns have no time zone.
+	_, err = q.db.ExecContext(ctx, `
+		INSERT INTO outbound_queue (id, message_id, sender, recipients, raw_message, status, attempts, last_attempt, next_attempt, created_at, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW() + $7 * INTERVAL '1 second', NOW(), $8)`,
+		msg.ID, msg.MessageID, msg.From, to, msg.Raw, QueueStatusWaiting, retryDelays[0].Seconds(), metadata)
 	if err != nil {
 		return fmt.Errorf("failed to enqueue message: %w", err)
 	}
-
-	q.logger.Debug("Message enqueued",
-		zap.String("id", msg.ID),
-		zap.String("message_id", msg.MessageID),
-		zap.Int("recipients", len(msg.To)))
-
+	q.logger.Info("Some recipients will be tried again later",
+		zap.String("message_id", msg.MessageID), zap.Int("recipients", len(msg.To)))
 	return nil
 }
 
-// Dequeue retrieves pending messages ready for delivery
-func (q *OutboundQueue) Dequeue(ctx context.Context, limit int) ([]*QueuedMessage, error) {
-	if limit <= 0 {
-		limit = q.processBatch
-	}
+const queueColumns = `id, message_id, sender, recipients, raw_message, status, attempts, created_at::timestamptz, metadata`
 
-	// Select and lock messages that are ready for processing
-	query := `
-		UPDATE outbound_queue
-		SET status = $1, last_attempt = NOW()
-		WHERE id IN (
+func scanQueued(scan func(...any) error) (*QueuedMessage, error) {
+	m := &QueuedMessage{}
+	var to, metadata []byte
+	if err := scan(&m.ID, &m.MessageID, &m.From, &to, &m.Raw, &m.Status, &m.Attempts, &m.CreatedAt, &metadata); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(to, &m.To); err != nil {
+		return nil, fmt.Errorf("recipients of queued message %s: %w", m.ID, err)
+	}
+	if err := json.Unmarshal(metadata, &m.QueueMetadata); err != nil {
+		return nil, fmt.Errorf("metadata of queued message %s: %w", m.ID, err)
+	}
+	return m, nil
+}
+
+// dequeue takes the next message that is due, for one attempt, or returns nil.
+// Nothing is sent for a mailbox that is gone.
+func (q *OutboundQueue) dequeue(ctx context.Context) (*QueuedMessage, error) {
+	return q.take(ctx, `
+		UPDATE outbound_queue SET status = 'processing', last_attempt = NOW(), attempts = attempts + 1
+		WHERE id = (
+			SELECT id FROM outbound_queue q
+			WHERE status = 'waiting' AND next_attempt <= NOW()
+			  AND EXISTS (SELECT 1 FROM mailboxes m WHERE m.pubkey = q.metadata->>'sender_pubkey' AND m.deleted_at IS NULL)
+			ORDER BY next_attempt LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+queueColumns)
+}
+
+// takeLost takes a message whose attempt was cut off with its server.
+func (q *OutboundQueue) takeLost(ctx context.Context) (*QueuedMessage, error) {
+	return q.take(ctx, `
+		UPDATE outbound_queue SET last_attempt = NOW()
+		WHERE id = (
 			SELECT id FROM outbound_queue
-			WHERE status IN ($2, $3)
-			AND next_attempt <= NOW()
-			ORDER BY next_attempt ASC
-			LIMIT $4
-			FOR UPDATE SKIP LOCKED
-		)
-		RETURNING id, message_id, sender, recipients, raw_message,
-			status, attempts, max_attempts, last_attempt, next_attempt,
-			last_error, created_at, metadata
-	`
-
-	rows, err := q.db.QueryContext(ctx, query,
-		QueueStatusProcessing, QueueStatusPending, QueueStatusRetry, limit)
-	if err != nil {
-		return nil, fmt.Errorf("failed to dequeue messages: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var messages []*QueuedMessage
-	for rows.Next() {
-		msg := &QueuedMessage{}
-		var recipientsJSON, metadataJSON []byte
-		var lastAttempt sql.NullTime
-		var lastError sql.NullString
-
-		err := rows.Scan(
-			&msg.ID, &msg.MessageID, &msg.From, &recipientsJSON, &msg.RawMessage,
-			&msg.Status, &msg.Attempts, &msg.MaxAttempts, &lastAttempt, &msg.NextAttempt,
-			&lastError, &msg.CreatedAt, &metadataJSON,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan queued message: %w", err)
-		}
-
-		if lastAttempt.Valid {
-			msg.LastAttempt = &lastAttempt.Time
-		}
-		if lastError.Valid {
-			msg.LastError = lastError.String
-		}
-
-		if err := json.Unmarshal(recipientsJSON, &msg.To); err != nil {
-			q.logger.Warn("Failed to unmarshal recipients", zap.Error(err))
-		}
-		if err := json.Unmarshal(metadataJSON, &msg.Metadata); err != nil {
-			msg.Metadata = make(map[string]string)
-		}
-
-		messages = append(messages, msg)
-	}
-
-	return messages, rows.Err()
+			WHERE status = 'processing' AND last_attempt < NOW() - $1 * INTERVAL '1 second'
+			ORDER BY last_attempt LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+queueColumns, attemptLost.Seconds())
 }
 
-// MarkSent marks a message as successfully sent
-func (q *OutboundQueue) MarkSent(ctx context.Context, id string) error {
-	query := `
-		UPDATE outbound_queue
-		SET status = $1, attempts = attempts + 1
-		WHERE id = $2
-	`
-
-	_, err := q.db.ExecContext(ctx, query, QueueStatusSent, id)
-	if err != nil {
-		return fmt.Errorf("failed to mark message as sent: %w", err)
-	}
-
-	q.logger.Debug("Message marked as sent", zap.String("id", id))
-	return nil
-}
-
-// MarkFailed marks a message as failed, scheduling a retry if attempts remain
-func (q *OutboundQueue) MarkFailed(ctx context.Context, id string, err error) error {
-	// First, get the current message state
-	var attempts, maxAttempts int
-	var messageID, sender string
-	var recipientsJSON, metadataJSON []byte
-	// metadata comes along because the permanent-failure callback records a
-	// bounce, and bounce attribution needs the sender pubkey stored there.
-	selectQuery := `SELECT attempts, max_attempts, message_id, sender, recipients, metadata FROM outbound_queue WHERE id = $1`
-	if selectErr := q.db.QueryRowContext(ctx, selectQuery, id).Scan(&attempts, &maxAttempts, &messageID, &sender, &recipientsJSON, &metadataJSON); selectErr != nil {
-		return fmt.Errorf("failed to get message attempts: %w", selectErr)
-	}
-
-	attempts++ // Increment for this attempt
-
-	var status QueueStatus
-	var nextAttempt time.Time
-	isPermanent := attempts >= maxAttempts
-
-	if isPermanent {
-		// Permanent failure
-		status = QueueStatusFailed
-		nextAttempt = time.Now() // Not used, but needs a value
-		q.logger.Warn("Message permanently failed",
-			zap.String("id", id),
-			zap.String("message_id", messageID),
-			zap.Int("attempts", attempts),
-			zap.Error(err))
-	} else {
-		// Schedule retry
-		status = QueueStatusRetry
-		delay := q.getRetryDelay(attempts)
-		nextAttempt = time.Now().Add(delay)
-		q.logger.Debug("Message scheduled for retry",
-			zap.String("id", id),
-			zap.Int("attempt", attempts),
-			zap.Duration("delay", delay),
-			zap.Error(err))
-	}
-
-	updateQuery := `
-		UPDATE outbound_queue
-		SET status = $1, attempts = $2, last_error = $3, next_attempt = $4
-		WHERE id = $5
-	`
-
-	errStr := ""
-	if err != nil {
-		errStr = err.Error()
-	}
-
-	_, updateErr := q.db.ExecContext(ctx, updateQuery, status, attempts, errStr, nextAttempt, id)
-	if updateErr != nil {
-		return fmt.Errorf("failed to mark message as failed: %w", updateErr)
-	}
-
-	// Call permanent failure callback if registered and this is a permanent failure
-	if isPermanent && q.onPermanentFailure != nil {
-		// These errors were previously discarded. On a permanent failure this
-		// callback is what generates the bounce, so a failed unmarshal here
-		// silently produced a bounce with NO recipients — the one path where
-		// losing the address list matters most. Log and continue: a bounce with
-		// partial data still beats no bounce at all.
-		var recipients []string
-		if err := json.Unmarshal(recipientsJSON, &recipients); err != nil {
-			q.logger.Warn("Failed to unmarshal recipients for permanent-failure callback",
-				zap.String("id", id), zap.Error(err))
-		}
-
-		var metadata map[string]string
-		if len(metadataJSON) > 0 {
-			if err := json.Unmarshal(metadataJSON, &metadata); err != nil {
-				q.logger.Warn("Failed to unmarshal metadata for permanent-failure callback",
-					zap.String("id", id), zap.Error(err))
-			}
-		}
-
-		msg := &QueuedMessage{
-			ID:        id,
-			MessageID: messageID,
-			From:      sender,
-			To:        recipients,
-			Attempts:  attempts,
-			LastError: errStr,
-			Metadata:  metadata,
-		}
-		q.onPermanentFailure(ctx, msg, err)
-	}
-
-	return nil
-}
-
-// getRetryDelay returns the delay for the given attempt number
-func (q *OutboundQueue) getRetryDelay(attempt int) time.Duration {
-	if attempt <= 0 || len(q.retryDelays) == 0 {
-		return 1 * time.Minute
-	}
-
-	idx := attempt - 1
-	if idx >= len(q.retryDelays) {
-		idx = len(q.retryDelays) - 1
-	}
-
-	return q.retryDelays[idx]
-}
-
-// GetMessage retrieves a specific message from the queue
-func (q *OutboundQueue) GetMessage(ctx context.Context, id string) (*QueuedMessage, error) {
-	query := `
-		SELECT id, message_id, sender, recipients, raw_message,
-			status, attempts, max_attempts, last_attempt, next_attempt,
-			last_error, created_at, metadata
-		FROM outbound_queue
-		WHERE id = $1
-	`
-
-	msg := &QueuedMessage{}
-	var recipientsJSON, metadataJSON []byte
-	var lastAttempt sql.NullTime
-	var lastError sql.NullString
-
-	err := q.db.QueryRowContext(ctx, query, id).Scan(
-		&msg.ID, &msg.MessageID, &msg.From, &recipientsJSON, &msg.RawMessage,
-		&msg.Status, &msg.Attempts, &msg.MaxAttempts, &lastAttempt, &msg.NextAttempt,
-		&lastError, &msg.CreatedAt, &metadataJSON,
-	)
-	if err == sql.ErrNoRows {
+func (q *OutboundQueue) take(ctx context.Context, query string, args ...any) (*QueuedMessage, error) {
+	m, err := scanQueued(q.db.QueryRowContext(ctx, query, args...).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get message: %w", err)
-	}
-
-	if lastAttempt.Valid {
-		msg.LastAttempt = &lastAttempt.Time
-	}
-	if lastError.Valid {
-		msg.LastError = lastError.String
-	}
-
-	// Errors logged rather than returned: the caller asked for a message and the
-	// scalar columns are already populated, so returning nil here would turn a
-	// malformed recipients blob into "message not found", which is worse and
-	// harder to diagnose than a message with an empty To.
-	if err := json.Unmarshal(recipientsJSON, &msg.To); err != nil {
-		q.logger.Warn("Failed to unmarshal recipients", zap.String("id", id), zap.Error(err))
-	}
-	if err := json.Unmarshal(metadataJSON, &msg.Metadata); err != nil {
-		q.logger.Warn("Failed to unmarshal metadata", zap.String("id", id), zap.Error(err))
-	}
-
-	return msg, nil
+	return m, err
 }
 
-// PurgeOld removes old sent and failed messages
-func (q *OutboundQueue) PurgeOld(ctx context.Context, olderThan time.Duration) (int64, error) {
-	query := `
-		DELETE FROM outbound_queue
-		WHERE status IN ($1, $2)
-		AND created_at < $3
-	`
-
-	result, err := q.db.ExecContext(ctx, query,
-		QueueStatusSent, QueueStatusFailed, time.Now().Add(-olderThan))
-	if err != nil {
-		return 0, fmt.Errorf("failed to purge old messages: %w", err)
+// finish records an attempt: missed are the recipients who did not get the
+// message. Those who may be tried again stay; when there are none, the text is
+// erased.
+func (q *OutboundQueue) finish(ctx context.Context, m *QueuedMessage, missed []NotDelivered) error {
+	age := time.Since(m.CreatedAt)
+	waiting := []string{}
+	var over []NotDelivered
+	for _, r := range missed {
+		if CanWait(r.Err) && age < QueueTries {
+			waiting = append(waiting, r.Address)
+			continue
+		}
+		over = append(over, r)
+		why, _ := Reason(r.Err)
+		if CanWait(r.Err) {
+			why += ", for two days"
+		}
+		m.Failed = append(m.Failed, Undelivered{Address: r.Address, Why: why, Unknown: errors.Is(r.Err, ErrNotKnown)})
 	}
 
-	count, _ := result.RowsAffected()
-	return count, nil
+	m.To, m.Status = waiting, QueueStatusWaiting
+	if len(waiting) == 0 {
+		m.Raw, m.Status = []byte{}, QueueStatusSent
+		if len(m.Failed) > 0 {
+			m.Status = QueueStatusFailed
+		}
+	}
+	// The last attempt is made when the two days are over, not hours before.
+	delay := min(retryDelays[min(max(m.Attempts, 1), len(retryDelays))-1], max(QueueTries-age, 0))
+
+	to, err := json.Marshal(waiting)
+	if err != nil {
+		return fmt.Errorf("failed to encode recipients: %w", err)
+	}
+	metadata, err := json.Marshal(m.QueueMetadata)
+	if err != nil {
+		return fmt.Errorf("failed to encode metadata: %w", err)
+	}
+	if _, err := q.db.ExecContext(ctx, `
+		UPDATE outbound_queue
+		SET status = $2::text, recipients = $3, metadata = $4, next_attempt = NOW() + $5 * INTERVAL '1 second',
+		    raw_message = CASE WHEN $2::text = 'waiting' THEN raw_message ELSE ''::bytea END
+		WHERE id = $1 AND status = 'processing'`,
+		m.ID, m.Status, to, metadata, delay.Seconds()); err != nil {
+		return fmt.Errorf("failed to record an attempt: %w", err)
+	}
+	q.logger.Info("Tried a waiting message again",
+		zap.String("message_id", m.MessageID), zap.Int("attempt", m.Attempts),
+		zap.Int("still_waiting", len(waiting)), zap.Int("given_up", len(over)))
+
+	if q.onRefused != nil {
+		for _, r := range over {
+			if !errors.Is(r.Err, ErrNotKnown) {
+				q.onRefused(ctx, m, r.Address, r.Err)
+			}
+		}
+	}
+	return nil
 }
 
-// Stats returns queue statistics
-func (q *OutboundQueue) Stats(ctx context.Context) (*QueueStats, error) {
-	query := `
-		SELECT
-			COUNT(*) FILTER (WHERE status = $1) as pending,
-			COUNT(*) FILTER (WHERE status = $2) as processing,
-			COUNT(*) FILTER (WHERE status = $3) as retry,
-			COUNT(*) FILTER (WHERE status = $4) as sent,
-			COUNT(*) FILTER (WHERE status = $5) as failed
+// Waiting is what a Sent message shows about its recipients.
+type Waiting struct {
+	// Address is still being tried, until Until, if Failed is nil.
+	Address string
+	Until   time.Time
+	Failed  *Undelivered
+}
+
+// StateOf returns, by Message-ID, who has not got the sender's own messages.
+func (q *OutboundQueue) StateOf(ctx context.Context, senderPubkey string, messageIDs []string) (map[string][]Waiting, error) {
+	if len(messageIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT id, message_id, sender, recipients, ''::bytea, status, attempts, created_at::timestamptz, metadata
 		FROM outbound_queue
-	`
-
-	stats := &QueueStats{}
-	err := q.db.QueryRowContext(ctx, query,
-		QueueStatusPending, QueueStatusProcessing, QueueStatusRetry,
-		QueueStatusSent, QueueStatusFailed,
-	).Scan(&stats.Pending, &stats.Processing, &stats.Retry, &stats.Sent, &stats.Failed)
-
+		WHERE message_id = ANY($1) AND metadata->>'sender_pubkey' = $2 AND status <> 'sent'`,
+		pq.Array(messageIDs), senderPubkey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get queue stats: %w", err)
+		return nil, fmt.Errorf("failed to read queued messages: %w", err)
 	}
-
-	return stats, nil
+	defer func() { _ = rows.Close() }()
+	out := map[string][]Waiting{}
+	for rows.Next() {
+		m, err := scanQueued(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range m.To {
+			out[m.MessageID] = append(out[m.MessageID], Waiting{Address: a, Until: m.CreatedAt.Add(QueueTries)})
+		}
+		for _, f := range m.Failed {
+			out[m.MessageID] = append(out[m.MessageID], Waiting{Address: f.Address, Failed: &f})
+		}
+	}
+	return out, rows.Err()
 }
 
-// QueueStats contains queue statistics
-type QueueStats struct {
-	Pending    int64 `json:"pending"`
-	Processing int64 `json:"processing"`
-	Retry      int64 `json:"retry"`
-	Sent       int64 `json:"sent"`
-	Failed     int64 `json:"failed"`
+// tellSenders gives the notice for every message that is over and has not
+// reached everybody.
+func (q *OutboundQueue) tellSenders(ctx context.Context) error {
+	if q.onGivenUp == nil {
+		return nil
+	}
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT `+queueColumns+` FROM outbound_queue
+		WHERE status = 'failed' AND metadata->'told' IS NULL
+		ORDER BY last_attempt LIMIT 50`)
+	if err != nil {
+		return fmt.Errorf("failed to read messages given up on: %w", err)
+	}
+	var over []*QueuedMessage
+	for rows.Next() {
+		m, err := scanQueued(rows.Scan)
+		if err != nil {
+			_ = rows.Close()
+			return err
+		}
+		over = append(over, m)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("failed to read messages given up on: %w", err)
+	}
+	for _, m := range over {
+		if err := q.onGivenUp(ctx, m); err != nil {
+			q.logger.Error("The sender was not told that a message did not arrive; trying again",
+				zap.String("message_id", m.MessageID), zap.Error(err))
+			continue
+		}
+		if _, err := q.db.ExecContext(ctx, `
+			UPDATE outbound_queue SET metadata = metadata || '{"told": true}' WHERE id = $1`, m.ID); err != nil {
+			return fmt.Errorf("failed to record a notice: %w", err)
+		}
+	}
+	return nil
 }
 
-// generateQueueID generates a unique queue message ID
-func generateQueueID() string {
-	return fmt.Sprintf("q_%d_%s", time.Now().UnixNano(), randomString(8))
+// Purge removes rows whose time is over, and everything of mailboxes that are
+// gone.
+func (q *OutboundQueue) Purge(ctx context.Context) (int64, error) {
+	res, err := q.db.ExecContext(ctx, `
+		DELETE FROM outbound_queue q
+		WHERE (status IN ('sent', 'failed') AND created_at < NOW() - $1 * INTERVAL '1 second')
+		   OR NOT EXISTS (SELECT 1 FROM mailboxes m WHERE m.pubkey = q.metadata->>'sender_pubkey' AND m.deleted_at IS NULL)`,
+		QueueKept.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("failed to purge the queue: %w", err)
+	}
+	return res.RowsAffected()
 }
 
 // HoldForSender parks every not-yet-delivered message from a sender. Used by
@@ -514,8 +378,8 @@ func (q *OutboundQueue) HoldForSender(ctx context.Context, senderPubkey string) 
 		UPDATE outbound_queue
 		SET status = $1
 		WHERE metadata->>'sender_pubkey' = $2
-		  AND status IN ($3, $4)
-	`, QueueStatusHeld, senderPubkey, QueueStatusPending, QueueStatusRetry)
+		  AND status = $3
+	`, QueueStatusHeld, senderPubkey, QueueStatusWaiting)
 	if err != nil {
 		return 0, fmt.Errorf("failed to hold messages for sender: %w", err)
 	}
@@ -525,7 +389,7 @@ func (q *OutboundQueue) HoldForSender(ctx context.Context, senderPubkey string) 
 	return n, nil
 }
 
-// ReleaseForSender returns held messages to the pending pool for delivery,
+// ReleaseForSender returns held messages to the waiting ones for delivery,
 // scheduling them immediately. The inverse of HoldForSender.
 func (q *OutboundQueue) ReleaseForSender(ctx context.Context, senderPubkey string) (int64, error) {
 	res, err := q.db.ExecContext(ctx, `
@@ -533,7 +397,7 @@ func (q *OutboundQueue) ReleaseForSender(ctx context.Context, senderPubkey strin
 		SET status = $1, next_attempt = NOW()
 		WHERE metadata->>'sender_pubkey' = $2
 		  AND status = $3
-	`, QueueStatusPending, senderPubkey, QueueStatusHeld)
+	`, QueueStatusWaiting, senderPubkey, QueueStatusHeld)
 	if err != nil {
 		return 0, fmt.Errorf("failed to release messages for sender: %w", err)
 	}
@@ -543,43 +407,83 @@ func (q *OutboundQueue) ReleaseForSender(ctx context.Context, senderPubkey strin
 	return n, nil
 }
 
-// DeliverFunc attempts delivery of one queued message.
-type DeliverFunc func(ctx context.Context, msg *QueuedMessage) error
+// DeliverFunc makes one attempt and returns who did not get the message.
+type DeliverFunc func(ctx context.Context, msg *QueuedMessage) []NotDelivered
 
-// StartWorker drains the queue until ctx is cancelled: dequeue a batch, attempt
-// delivery, and mark each sent or failed (MarkFailed applies the retry backoff
-// and the permanent-failure callback). Held messages are excluded by Dequeue,
-// so the ladder's hold survives worker restarts.
-func (q *OutboundQueue) StartWorker(ctx context.Context, interval time.Duration, batch int, deliver DeliverFunc) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	q.logger.Info("Outbound queue worker started",
-		zap.Duration("interval", interval), zap.Int("batch", batch))
+// Run tries waiting messages until ctx is cancelled, and returns when no
+// attempt is running any more. Attempts under way then have a moment to end;
+// after it their connections are closed, so that each still has a definite
+// result: not taken, or not known.
+func (q *OutboundQueue) Run(ctx context.Context, deliver DeliverFunc) {
+	attempts, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(q.drain, stop) })()
 
-	for {
-		select {
-		case <-ctx.Done():
-			q.logger.Info("Outbound queue worker stopped")
-			return
-		case <-ticker.C:
-			msgs, err := q.Dequeue(ctx, batch)
+	var wg sync.WaitGroup
+	every := func(work func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(q.poll)
+			defer ticker.Stop()
+			for {
+				if err := work(); err != nil && ctx.Err() == nil {
+					q.logger.Error("Outbound queue", zap.Error(err))
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
+	for range queueWorkers {
+		every(func() error {
+			for ctx.Err() == nil {
+				m, err := q.dequeue(ctx)
+				if err != nil || m == nil {
+					return err
+				}
+				attempt, cancel := context.WithTimeout(attempts, attemptLimit)
+				missed := deliver(attempt, m)
+				cancel()
+				q.record(ctx, m, missed)
+			}
+			return nil
+		})
+	}
+	every(func() error {
+		for ctx.Err() == nil {
+			m, err := q.takeLost(ctx)
 			if err != nil {
-				q.logger.Error("Queue dequeue failed", zap.Error(err))
-				continue
+				return err
 			}
-			for _, m := range msgs {
-				if derr := deliver(ctx, m); derr != nil {
-					if merr := q.MarkFailed(ctx, m.ID, derr); merr != nil {
-						q.logger.Error("Failed to mark queued message failed",
-							zap.String("id", m.ID), zap.Error(merr))
-					}
-					continue
-				}
-				if merr := q.MarkSent(ctx, m.ID); merr != nil {
-					q.logger.Error("Failed to mark queued message sent",
-						zap.String("id", m.ID), zap.Error(merr))
-				}
+			if m == nil {
+				break
 			}
+			q.record(ctx, m, notDelivered(m.To, ErrNotKnown))
 		}
+		_, err := q.Purge(ctx)
+		return errors.Join(err, q.tellSenders(ctx))
+	})
+	wg.Wait()
+}
+
+// record is finish, also while the server is stopping, and more than once: a
+// result that is lost has to be told as "it may have arrived".
+func (q *OutboundQueue) record(ctx context.Context, m *QueuedMessage, missed []NotDelivered) {
+	before, failed := *m, slices.Clone(m.Failed)
+	for try := range 3 {
+		time.Sleep(time.Duration(try) * time.Second)
+		*m = before
+		m.Failed = slices.Clone(failed)
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := q.finish(dbCtx, m, missed)
+		cancel()
+		if err == nil {
+			return
+		}
+		q.logger.Error("Failed to record an attempt", zap.String("message_id", m.MessageID), zap.Error(err))
 	}
 }

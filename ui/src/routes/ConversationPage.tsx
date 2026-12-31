@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { emailAPI, threadAPI, type ThreadMessage } from '../lib/api'
 import AttachmentList from '../components/AttachmentList'
+import DeliveryStatus from '../components/DeliveryStatus'
 import MessageBody from '../components/MessageBody'
 import UndoToast from '../components/UndoToast'
 import { clientModeSigner } from '../lib/client-signer'
@@ -302,6 +303,7 @@ export default function ConversationPage() {
                     {msg.cc && msg.cc.length > 0 && <> · Cc: {msg.cc.join(', ')}</>}
                   </div>
                   <h2 className="text-sm font-semibold mb-2 break-words">{subject}</h2>
+                  <DeliveryStatus of={msg.not_delivered} />
 
                   {needsDecryption && (
                     <div className="mb-3 p-3 bg-cloistr-warning/5 border border-cloistr-warning/20 rounded-lg text-sm">

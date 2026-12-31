@@ -90,6 +90,7 @@ type RecipientSendResult struct {
 	Success   bool
 	Encrypted bool
 	Unknown   bool // not confirmed: it may have arrived
+	Waiting   bool // not delivered yet: Mail keeps trying
 	Error     string
 }
 
@@ -115,9 +116,8 @@ type Service struct {
 	// rate limits. Nil disables enforcement (self-hosted / tests).
 	sendGate *SendGate
 
-	// queue provides durable store-and-forward: transient delivery failures are
-	// retried from it, and the abuse ladder holds/releases per account. Nil
-	// falls back to fire-and-forget delivery.
+	// queue tries recipients again whose server asked for it, and the abuse
+	// ladder holds/releases it per account. Nil: the sender has to try again.
 	queue *transport.OutboundQueue
 
 	// sendLog counts sends for the abuse watch. Nil: nobody counts.
@@ -403,6 +403,11 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	cancel()
 	// Also when nobody got it: mail to unknown addresses fails at once.
 	s.countSend(ctx, req.SenderNpub, msg.MessageID, deliveryResult)
+	waiting := s.keepForLater(ctx, req.SenderNpub, msg, deliveryResult)
+	if len(waiting) > 0 {
+		// It is on its way, also when nobody has it yet.
+		deliveryResult.Success, deliveryResult.Error, err = true, nil, nil
+	}
 	if err != nil {
 		// Record failure metrics
 		metrics.EmailsSentTotal.WithLabelValues("smtp", "false", "failure").Inc()
@@ -420,10 +425,11 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 			Success:   r.Success,
 			Encrypted: r.Encrypted,
 			Unknown:   r.Unknown,
+			Waiting:   waiting[r.Address],
 		}
 		if r.Error != nil {
 			var later bool
-			if rr.Error, later = transport.Reason(r.Error); later {
+			if rr.Error, later = transport.Reason(r.Error); later && !rr.Waiting {
 				rr.Error += "; sending it again later may work"
 			}
 		}
@@ -652,6 +658,7 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		}
 	}
 
+	s.waitingFor(ctx, userNpub, result)
 	return result, nil
 }
 
@@ -870,11 +877,15 @@ func (s *Service) GetThreadMessages(ctx context.Context, userNpub, threadID stri
 		}
 		results = append(results, r)
 	}
+	s.waitingFor(ctx, mailboxPubkey, results...)
 	return results, nil
 }
 
 // GetEmailResult contains the result of retrieving an email
 type GetEmailResult struct {
+	// Waiting names who has not got a sent message.
+	Waiting []transport.Waiting
+
 	ID             string
 	MessageID      string
 	InReplyTo      string

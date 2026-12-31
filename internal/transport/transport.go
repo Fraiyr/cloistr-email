@@ -98,6 +98,10 @@ type DeliveryResult struct {
 	// Per-recipient results
 	Recipients []RecipientResult
 
+	// Raw is the message as it was handed over, for trying again later. Nil if
+	// it was never built.
+	Raw []byte
+
 	// Error if the entire send failed
 	Error error
 }

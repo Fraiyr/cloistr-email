@@ -9,6 +9,7 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+	"unicode"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 )
@@ -183,7 +184,13 @@ func Reason(err error) (text string, later bool) {
 
 // oneLine shortens another server's answer for display.
 func oneLine(s string) string {
-	r := []rune(strings.ToValidUTF8(strings.Join(strings.Fields(s), " "), ""))
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1 // a NUL cannot be stored either
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	r := []rune(strings.Join(strings.Fields(s), " "))
 	if len(r) > 200 {
 		return string(r[:200]) + "…"
 	}

@@ -262,6 +262,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 			Success:   r.Success,
 			Encrypted: r.Encrypted,
 			Unknown:   r.Unknown,
+			Waiting:   r.Waiting,
 			Error:     r.Error,
 		})
 	}
@@ -444,6 +445,7 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 		SenderCheck:              result.SenderCheck,
 		Direction:                result.Direction,
 		OwnAddresses:             h.emailSvc.OwnAddresses(r.Context(), userNpub),
+		NotDelivered:             notDeliveredList(result.Waiting),
 	}
 
 	if result.ReadAt != nil {
@@ -1301,6 +1303,7 @@ func (h *EmailHandler) GetThreadV2(w http.ResponseWriter, r *http.Request) {
 			Attachments:              attachmentList(msg.Attachments),
 			NostrVerified:            msg.NostrVerified,
 			CreatedAt:                msg.CreatedAt.Format("2006-01-02T15:04:05Z"),
+			NotDelivered:             notDeliveredList(msg.Waiting),
 		}
 		if msg.ReadAt != nil {
 			msgResp.ReadAt = msg.ReadAt.Format("2006-01-02T15:04:05Z")
