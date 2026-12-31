@@ -63,6 +63,10 @@ type SMTPTransport struct {
 	dkimSigner   *DKIMSigner   // legacy single-domain signer (from config.DKIM)
 	dkimProvider DKIMProvider  // per-domain signer lookup (multi-domain / BYO)
 	mxResolver   *MXResolver
+
+	// Replaced in tests.
+	resolveMX func(ctx context.Context, domain string) ([]string, error)
+	toHost    func(ctx context.Context, addr, from string, to []string, message []byte) error
 }
 
 // DKIMProvider resolves the DKIM signer for a domain, or nil if none is
@@ -121,6 +125,8 @@ func NewSMTPTransport(config *SMTPConfig, encryptor *encryption.EmailEncryptor, 
 		logger:     logger,
 		mxResolver: NewMXResolver(),
 	}
+	t.resolveMX = t.mxResolver.Resolve
+	t.toHost = t.sendToHost
 
 	// Initialize DKIM signer if configured
 	if config.DKIM != nil && config.DKIM.PrivateKey != "" {
@@ -184,33 +190,45 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 	}
 
 	// Deliver based on mode
-	var sendErr error
+	var missed []NotDelivered
 	switch t.config.DeliveryMode {
 	case DeliveryModeDirect:
-		sendErr = t.sendDirect(ctx, msg.FromAddress, allRecipients, rawEmail)
+		missed = t.sendDirect(ctx, msg.FromAddress, allRecipients, rawEmail)
 	case DeliveryModeHybrid:
-		sendErr = t.sendHybrid(ctx, msg.FromAddress, allRecipients, rawEmail)
+		missed = t.sendHybrid(ctx, msg.FromAddress, allRecipients, rawEmail)
 	default: // DeliveryModeRelay
-		sendErr = t.sendViaSMTP(ctx, msg.FromAddress, allRecipients, rawEmail)
-	}
-
-	if sendErr != nil {
-		result.Error = sendErr
-		// Mark all recipients as failed
-		for _, addr := range allRecipients {
-			result.Recipients = append(result.Recipients, RecipientResult{
-				Address: addr,
-				Success: false,
-				Error:   sendErr,
-			})
+		if err := t.sendViaSMTP(ctx, msg.FromAddress, allRecipients, rawEmail); err != nil {
+			missed = notDelivered(allRecipients, err)
 		}
-		return result, sendErr
 	}
 
-	// Success
+	why := make(map[string]error, len(missed))
+	for _, m := range missed {
+		why[m.Address] = m.Err
+	}
+	delivered := 0
+	for _, addr := range allRecipients {
+		if why[addr] == nil {
+			delivered++
+		}
+	}
+	if delivered == 0 {
+		result.Error = &DeliveryError{Recipients: missed}
+		for _, addr := range allRecipients {
+			result.Recipients = append(result.Recipients, RecipientResult{Address: addr, Error: why[addr]})
+		}
+		return result, result.Error
+	}
+
+	// Sent, if only to some of them: reporting that as a failure would make the
+	// sender send again, and the others would get it twice.
 	result.Success = true
 	result.MessageID = msg.MessageID
 	for _, addr := range allRecipients {
+		if err := why[addr]; err != nil {
+			result.Recipients = append(result.Recipients, RecipientResult{Address: addr, Error: err})
+			continue
+		}
 		encrypted := deliveredEncrypted(msg, serverEncryptedTo, addr)
 		result.Recipients = append(result.Recipients, RecipientResult{
 			Address:   addr,
@@ -221,7 +239,8 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 
 	t.logger.Info("Email sent successfully via SMTP",
 		zap.String("message_id", msg.MessageID),
-		zap.Int("recipients", len(allRecipients)))
+		zap.Int("recipients", len(allRecipients)),
+		zap.Int("not_delivered", len(allRecipients)-delivered))
 
 	return result, nil
 }
@@ -801,13 +820,16 @@ func truncatePubkey(pubkey string) string {
 	return pubkey[:16] + "..."
 }
 
-// sendDirect delivers email directly to recipient MX servers
-func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string, message []byte) error {
+// sendDirect delivers email directly to recipient MX servers. It returns who
+// the message did not reach, and why.
+func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string, message []byte) []NotDelivered {
 	// Group recipients by domain
 	byDomain := make(map[string][]string)
+	var missed []NotDelivered
 	for _, addr := range to {
 		parts := strings.Split(addr, "@")
 		if len(parts) != 2 {
+			missed = append(missed, NotDelivered{Address: addr, Err: errBadAddress})
 			continue
 		}
 		domain := parts[1]
@@ -815,26 +837,26 @@ func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string
 	}
 
 	// Deliver to each domain
-	var lastErr error
 	for domain, recipients := range byDomain {
-		mxHosts, err := t.mxResolver.Resolve(ctx, domain)
+		mxHosts, err := t.resolveMX(ctx, domain)
 		if err != nil {
 			t.logger.Warn("MX lookup failed",
 				zap.String("domain", domain),
 				zap.Error(err))
-			lastErr = err
+			missed = append(missed, notDelivered(recipients, err)...)
 			continue
 		}
 
 		// Try each MX host in order
 		var delivered bool
+		lastErr := errNoMailServer
 		for _, host := range mxHosts {
 			addr := fmt.Sprintf("%s:25", host)
 			t.logger.Debug("Attempting direct delivery",
 				zap.String("mx", host),
 				zap.String("domain", domain))
 
-			if err := t.sendToHost(ctx, addr, from, recipients, message); err != nil {
+			if err := t.toHost(ctx, addr, from, recipients, message); err != nil {
 				t.logger.Debug("Delivery to MX failed, trying next",
 					zap.String("mx", host),
 					zap.Error(err))
@@ -854,14 +876,15 @@ func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string
 			t.logger.Warn("All MX hosts failed for domain",
 				zap.String("domain", domain),
 				zap.Error(lastErr))
+			missed = append(missed, notDelivered(recipients, lastErr)...)
 		}
 	}
 
-	return lastErr
+	return missed
 }
 
 // sendHybrid delivers to local domains directly, others via relay
-func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string, message []byte) error {
+func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string, message []byte) []NotDelivered {
 	var localRecipients, remoteRecipients []string
 
 	localDomains := make(map[string]bool)
@@ -883,23 +906,17 @@ func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string
 		}
 	}
 
-	var lastErr error
-
 	// Deliver local recipients directly
-	if len(localRecipients) > 0 {
-		if err := t.sendDirect(ctx, from, localRecipients, message); err != nil {
-			lastErr = err
-		}
-	}
+	missed := t.sendDirect(ctx, from, localRecipients, message)
 
 	// Deliver remote recipients via relay
 	if len(remoteRecipients) > 0 {
 		if err := t.sendViaSMTP(ctx, from, remoteRecipients, message); err != nil {
-			lastErr = err
+			missed = append(missed, notDelivered(remoteRecipients, err)...)
 		}
 	}
 
-	return lastErr
+	return missed
 }
 
 // sendToHost sends to a specific SMTP host

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -166,6 +167,14 @@ func (h *Handler) VerifyChallenge(w http.ResponseWriter, r *http.Request) {
 	// (b) Verify event kind.
 	if event.Kind != 27235 {
 		errors.Unauthorized("AUTH_INVALID", "unexpected event kind").WriteResponse(w)
+		return
+	}
+
+	// (b2) A signature made for another address or method is not for us. One that
+	// names neither is still taken: @cloistr/ui signs without them until its
+	// next release. After that both are required.
+	if !signedForUs(&event, r) {
+		errors.Unauthorized("AUTH_INVALID", "event was signed for another address").WriteResponse(w)
 		return
 	}
 
@@ -381,4 +390,26 @@ func (h *Handler) TokenInfo(w http.ResponseWriter, r *http.Request) {
 		Valid:     true,
 		User:      &csUserInfo{Pubkey: session.UserID},
 	})
+}
+
+// signedForUs reports whether the event's "u" and "method" tags, as far as it
+// has them, name this very request (NIP-98).
+func signedForUs(event *nostr.Event, r *http.Request) bool {
+	for _, tag := range event.Tags {
+		if len(tag) < 2 {
+			continue
+		}
+		switch tag[0] {
+		case "u":
+			u, err := url.Parse(tag[1])
+			if err != nil || !strings.EqualFold(u.Host, r.Host) || u.Path != r.URL.Path {
+				return false
+			}
+		case "method":
+			if !strings.EqualFold(tag[1], r.Method) {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -525,8 +525,8 @@ export const keyAPI = {
 
 // NOTE: the former `authAPI` export was REMOVED 2026-08-17. It defined five
 // endpoints — /auth/nip46/start, /auth/nip46/verify, /auth/nip46/connect,
-// /auth/nip07/verify, /auth/session — of which the backend registers only
-// /auth/nip46/verify. It had no callers anywhere in the app: real auth goes
+// /auth/nip07/verify, /auth/session — of which the backend registers none.
+// It had no callers anywhere in the app: real auth goes
 // through BackendAuthProvider (/auth/challenge, /auth/verify, /auth/token-info)
 // in @cloistr/ui. Dead code that reads like the auth path is worse than none:
 // it was the first place investigation landed when SSO appeared to fail
