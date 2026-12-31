@@ -249,13 +249,23 @@ func (h *EmailHandler) GetEmailV2(w http.ResponseWriter, r *http.Request) {
 
 	// ?peek=1 reads without marking read (the Inbox opening protected
 	// subjects). Opening a message marks it read.
+	if !isValidUUID(emailID) {
+		errors.NotFound("RESOURCE_NOT_FOUND", "email not found").WriteResponse(w)
+		return
+	}
+
 	fetch := h.emailSvc.GetEmail
 	if r.URL.Query().Get("peek") == "1" {
 		fetch = h.emailSvc.PeekEmail
 	}
 	result, err := fetch(r.Context(), userNpub, emailID)
+	if err != nil && !stderrors.Is(err, email.ErrEmailNotFound) {
+		// Not "not found": the page would take the message for deleted.
+		h.logger.Error("Failed to get email", zap.Error(err), zap.String("email_id", emailID))
+		errors.InternalError("INTERNAL_ERROR", "failed to get email").WriteResponse(w)
+		return
+	}
 	if err != nil {
-		h.logger.Warn("Failed to get email", zap.Error(err), zap.String("email_id", emailID))
 		errors.NotFound("RESOURCE_NOT_FOUND", "email not found").WriteResponse(w)
 		return
 	}

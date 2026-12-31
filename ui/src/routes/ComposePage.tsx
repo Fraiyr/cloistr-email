@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -26,7 +27,7 @@ import { clientModeSigner } from '../lib/client-signer'
 import { fetchAttachment, openedMessage, openMessage } from '../lib/open-message'
 import { useNostrAuth } from '@cloistr/auth'
 import { cachedProtectedSubject } from '../lib/protected-headers'
-import { composeDraftKey, saveDraft, loadDraft, clearDraft, hasDraftContent } from '../lib/draft-autosave'
+import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraftContent } from '../lib/draft-autosave'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
 import { onLeaveAccount } from '../lib/page-account'
@@ -176,15 +177,43 @@ export default function ComposePage() {
     setModeSettled(true)
   }
 
+  // A draft the server holds in readable form is not also kept here: only its
+  // id is, and it is read from the server again.
+  const [savedDraftId, setSavedDraftId] = useState(() => {
+    if (draftParam) return null
+    const local = loadDraft(draftKey)
+    return local?.serverId && !hasDraftContent(local) ? local.serverId : null
+  })
+  const resumeId = draftParam ?? savedDraftId
+  // The page is locked until the draft is in it: text typed before would be
+  // overwritten when it arrives.
+  const [resuming, setResuming] = useState(resumeId !== null)
+  const [resumeFailed, setResumeFailed] = useState(false)
+  const [resumeAttempt, setResumeAttempt] = useState(0)
+  const startNew = () => {
+    clearDraft(draftKey)
+    setSavedDraftId(null)
+    serverDraftId.current = null
+    serverDraftReady.current = true
+    setPrefilled(false)
+    setForwardFilled(false)
+    setResuming(false)
+    setResumeFailed(false)
+  }
+
   // Resume a server draft: it takes the place of the local autosave.
   useEffect(() => {
-    if (!draftParam) return
+    if (!resumeId) return
     let cancelled = false
+    setResuming(true)
+    setResumeFailed(false)
     emailAPI
-      .get(draftParam)
-      .then((res) => openServerDraft(res.data as Email, cmSigner))
+      .get(resumeId)
+      .then((res) => (res.data ? openServerDraft(res.data as Email, cmSigner) : null))
       .then((fields) => {
         if (cancelled) return
+        // Sent or deleted elsewhere: start as if there had been none.
+        if (!fields) return draftParam ? setResumeFailed(true) : startNew()
         setTo(fields.to)
         setCc(fields.cc)
         setShowCc(fields.cc !== '')
@@ -196,14 +225,18 @@ export default function ComposePage() {
         serverCopyPlain.current = fields.encryptionMode === 'none'
         setPrefilled(true)
         serverDraftReady.current = true
+        setResuming(false)
       })
-      .catch(() => {
-        if (!cancelled) setServerDraftStatus('error')
+      .catch((err) => {
+        if (cancelled) return
+        const gone = isAxiosError(err) && (err.response?.status === 404 || err.response?.status === 410)
+        if (gone && !draftParam) startNew()
+        else setResumeFailed(true)
       })
     return () => {
       cancelled = true
     }
-  }, [draftParam]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [resumeId, resumeAttempt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // On mount: attempt to restore a previously saved draft.
   useEffect(() => {
@@ -211,7 +244,16 @@ export default function ComposePage() {
       hasInitializedDraft.current = true
       return
     }
+    if (savedDraftId) {
+      serverDraftId.current = savedDraftId
+      serverDraftReady.current = false
+      setPrefilled(true)
+      setForwardFilled(true)
+      hasInitializedDraft.current = true
+      return
+    }
     const draft = loadDraft(draftKey)
+    if (draft?.serverId) serverDraftId.current = draft.serverId
     if (draft && hasDraftContent(draft)) {
       setTo(draft.to)
       setCc(draft.cc)
@@ -313,10 +355,15 @@ export default function ComposePage() {
   }, [originalId, prefilled])
 
   // Somebody else signed in: save now, or the last words typed would be lost.
+  // The text the server holds in readable form, to see whether it is current.
+  const onServer = useRef<string | null>(null)
+  const written = JSON.stringify([to, cc, subject, body, encryptionMode])
+  const writtenNow = useRef(written)
+  writtenNow.current = written
   const saveNow = useRef(() => {})
   saveNow.current = () => {
-    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
-    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft)) {
+    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
+    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft) && onServer.current !== written) {
       saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
     }
   }
@@ -326,12 +373,7 @@ export default function ComposePage() {
   useEffect(() => {
     if (!hasInitializedDraft.current || forwardPending) return
 
-    const timer = setTimeout(() => {
-      const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
-      if (hasDraftContent(draft)) {
-        saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
-      }
-    }, 1500)
+    const timer = setTimeout(() => saveNow.current(), 1500)
 
     return () => clearTimeout(timer)
   }, [to, cc, subject, body, encryptionMode, showCc, draftKey, treatEncrypted, forwardPending])
@@ -350,6 +392,7 @@ export default function ComposePage() {
     if (!replacingPlain && !hasDraftContent({ to, cc, subject, body, encryptionMode, showCc, savedAt: 0 })) return
 
     const timer = setTimeout(async () => {
+      const owner = draftsOwner()
       try {
         let req = await buildServerDraft({ to, cc, subject, body, encryptionMode }, cmSigner)
         if (!req && replacingPlain) {
@@ -364,6 +407,16 @@ export default function ComposePage() {
         }
         serverCopyPlain.current = req.encryption_mode === 'none' && (req.body !== '' || req.subject !== '')
         setServerDraftStatus('saved')
+        // Unless something was typed meanwhile, the readable copy here has done
+        // its work. Leave only the id, to reopen the draft after a reload.
+        if (encryptionMode === 'none' && writtenNow.current === written && draftsOwner() === owner) {
+          onServer.current = written
+          clearDraft(draftKey)
+          if (!draftParam) {
+            const id = serverDraftId.current ?? undefined
+            saveDraft(draftKey, { to: '', cc: '', subject: '', body: '', encryptionMode, showCc: false, savedAt: Date.now(), serverId: id })
+          }
+        }
       } catch {
         setServerDraftStatus('error')
       }
@@ -563,6 +616,30 @@ export default function ComposePage() {
           {serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
         </p>
       )}
+      {resumeFailed && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 px-4 py-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
+          <span className="flex-1">Your saved draft could not be opened. It is still in Drafts.</span>
+          <button
+            type="button"
+            onClick={() => setResumeAttempt((n) => n + 1)}
+            className="min-h-[44px] px-4 border border-cloistr-error/40 rounded-lg hover:bg-cloistr-error/5 transition"
+          >
+            Try again
+          </button>
+          {!draftParam && (
+            <button
+              type="button"
+              onClick={startNew}
+              className="min-h-[44px] px-4 border border-cloistr-error/40 rounded-lg hover:bg-cloistr-error/5 transition"
+            >
+              Start a new message
+            </button>
+          )}
+        </div>
+      )}
+      {resuming && !resumeFailed && (
+        <p role="status" className="mb-2 text-sm text-cloistr-text-muted">Opening your draft…</p>
+      )}
       {/* Draft restored banner */}
       {draftRestoredAt !== null && (
         <div className="mb-4 flex items-center justify-between gap-3 px-4 py-3 bg-amber-50 border border-amber-300 rounded-lg text-amber-800 dark:bg-amber-900/20 dark:border-amber-700 dark:text-amber-300">
@@ -586,7 +663,7 @@ export default function ComposePage() {
         </div>
       )}
 
-      <div className="bg-cloistr-bg rounded-lg shadow p-4 md:p-6 max-w-3xl w-full">
+      <fieldset disabled={resuming} className="border-0 min-w-0 m-0 bg-cloistr-bg rounded-lg shadow p-4 md:p-6 max-w-3xl w-full">
         {/* To Field */}
         <div className="mb-4">
           <div className="flex items-center justify-between mb-1">
@@ -933,7 +1010,7 @@ export default function ComposePage() {
             </span>
           )}
         </div>
-      </div>
+      </fieldset>
 
       <ConfirmDialog
         open={confirmDiscard}
