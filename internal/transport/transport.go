@@ -105,6 +105,7 @@ type RecipientResult struct {
 	Success   bool
 	Error     error
 	Encrypted bool // Was this recipient's copy encrypted?
+	Unknown   bool // Not confirmed: it may have arrived, so never send it again unasked
 }
 
 // Transport defines the interface for email delivery mechanisms.

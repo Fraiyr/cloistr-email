@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -51,9 +52,12 @@ func TestSendLedger(t *testing.T) {
 	}
 	check := func(what, mailbox string, wantAnswer string, wantPending bool) {
 		t.Helper()
-		answer, pending, err := l.State(ctx, mailbox, id)
-		if err != nil || string(answer) != wantAnswer || pending != wantPending {
-			t.Errorf("%s: answer %q pending %v err %v", what, answer, pending, err)
+		answer, began, err := l.State(ctx, mailbox, id)
+		if err != nil || string(answer) != wantAnswer || began.IsZero() == wantPending {
+			t.Errorf("%s: answer %q began %v err %v", what, answer, began, err)
+		}
+		if wantPending && time.Since(began).Abs() > 5*time.Second {
+			t.Errorf("%s: began %v, want just now", what, began)
 		}
 	}
 	check("while it runs", "alice", "", true)
