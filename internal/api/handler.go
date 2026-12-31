@@ -346,6 +346,8 @@ type EmailResponse struct {
 	CreatedAt       string   `json:"created_at"`
 	ReadAt          string   `json:"read_at,omitempty"`
 	Folder          string   `json:"folder"`
+	Status          string   `json:"status,omitempty"`
+	DeletedAt       string   `json:"deleted_at,omitempty"`
 	Labels          []string `json:"labels,omitempty"`
 	IsStarred       bool     `json:"is_starred"`
 	HasAttachments  bool     `json:"has_attachments"`
