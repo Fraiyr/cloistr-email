@@ -31,6 +31,17 @@ var (
 		[]string{"result"},
 	)
 
+	// AbuseWarrantedAccounts is how many accounts earned each rung of the abuse
+	// ladder at the last scan, whether or not it was applied.
+	AbuseWarrantedAccounts = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "abuse_warranted_accounts",
+			Help:      "Accounts that earned each rung of the abuse ladder at the last scan",
+		},
+		[]string{"rung"},
+	)
+
 	// EmailsReceivedTotal counts emails received by transport and verification status
 	EmailsReceivedTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{

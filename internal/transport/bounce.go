@@ -63,11 +63,6 @@ type BounceInfo struct {
 // sent it, using whatever identifying scraps the bounce carried.
 type SenderResolver func(ctx context.Context, messageID, recipient string) (string, error)
 
-// senderAttributionWindow bounds the recipient-based attribution fallback. Most
-// bounces arrive within minutes; anything older is too likely to attribute to
-// the wrong sender.
-const senderAttributionWindow = 7 * 24 * time.Hour
-
 // BounceHandler processes bounce messages
 type BounceHandler struct {
 	db     *sql.DB
@@ -85,7 +80,7 @@ type BounceHandler struct {
 type BounceHandlerOption func(*BounceHandler)
 
 // WithSenderResolver overrides how inbound bounces are attributed to a sending
-// account. Defaults to QueueSenderResolver over the handler's own database.
+// account. Defaults to SendLogResolver over the handler's own database.
 func WithSenderResolver(r SenderResolver) BounceHandlerOption {
 	return func(h *BounceHandler) {
 		h.resolveSender = r
@@ -239,67 +234,31 @@ func NewBounceHandler(db *sql.DB, logger *zap.Logger, opts ...BounceHandlerOptio
 	}
 
 	if h.resolveSender == nil {
-		h.resolveSender = QueueSenderResolver(db)
+		h.resolveSender = SendLogResolver(db)
 	}
 
 	return h
 }
 
-// QueueSenderResolver attributes a bounce to a sending account by looking the
-// original message up in the outbound queue.
-//
-// The Message-ID path is exact. The recipient path is a fallback for the common
-// case where a remote MTA returns a DSN with no usable Message-ID: it picks the
-// most recent message this service sent to that recipient inside
-// senderAttributionWindow. That can misattribute when two accounts mailed the
-// same recipient in the same window, so the ladder treats bounce rate as one
-// signal among several rather than grounds for action on its own.
-func QueueSenderResolver(db *sql.DB) SenderResolver {
-	return func(ctx context.Context, messageID, recipient string) (string, error) {
-		if db == nil {
+// SendLogResolver attributes a bounce to a sending account by the Message-ID of
+// the original. A bounce without it stays unattributed: the send log does not
+// say who got what, and guessing could blame the wrong account.
+func SendLogResolver(db *sql.DB) SenderResolver {
+	return func(ctx context.Context, messageID, _ string) (string, error) {
+		messageID = strings.Trim(messageID, "<> ")
+		if db == nil || messageID == "" {
 			return "", nil
 		}
-
-		if messageID != "" {
-			const byMessageID = `
-				SELECT metadata->>'sender_pubkey'
-				FROM outbound_queue
-				WHERE message_id = $1 AND metadata->>'sender_pubkey' IS NOT NULL
-				ORDER BY created_at DESC
-				LIMIT 1
-			`
-			var pubkey sql.NullString
-			err := db.QueryRowContext(ctx, byMessageID, messageID).Scan(&pubkey)
-			switch {
-			case err == nil && pubkey.Valid && pubkey.String != "":
-				return pubkey.String, nil
-			case err != nil && !isBenignQueryErr(err):
-				return "", err
-			}
+		var pubkey string
+		err := db.QueryRowContext(ctx, `
+			SELECT sender_pubkey FROM send_log
+			WHERE message_id = $1
+			ORDER BY sent_at DESC
+			LIMIT 1`, messageID).Scan(&pubkey)
+		if err != nil && !isBenignQueryErr(err) {
+			return "", err
 		}
-
-		if recipient != "" {
-			const byRecipient = `
-				SELECT metadata->>'sender_pubkey'
-				FROM outbound_queue
-				WHERE recipients @> to_jsonb($1::text)
-				  AND metadata->>'sender_pubkey' IS NOT NULL
-				  AND created_at > $2
-				ORDER BY created_at DESC
-				LIMIT 1
-			`
-			var pubkey sql.NullString
-			err := db.QueryRowContext(ctx, byRecipient, recipient,
-				time.Now().Add(-senderAttributionWindow)).Scan(&pubkey)
-			switch {
-			case err == nil && pubkey.Valid:
-				return pubkey.String, nil
-			case err != nil && !isBenignQueryErr(err):
-				return "", err
-			}
-		}
-
-		return "", nil
+		return pubkey, nil
 	}
 }
 

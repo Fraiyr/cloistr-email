@@ -242,6 +242,9 @@ func TestARefusedAddressStopsNobodyElse(t *testing.T) {
 	if text, later := Reason(got["nobody@a.test"].Error); later || !strings.Contains(text, "No such user") {
 		t.Errorf("nobody: %q %v", text, later)
 	}
+	if !Refused(got["nobody@a.test"].Error) || Refused(got["busy@a.test"].Error) || Refused(got[bob].Error) {
+		t.Error("only nobody@ is refused for good")
+	}
 	if _, later := Reason(got["busy@a.test"].Error); !later {
 		t.Error("busy: told as a final no")
 	}

@@ -119,6 +119,43 @@ type Service struct {
 	// retried from it, and the abuse ladder holds/releases per account. Nil
 	// falls back to fire-and-forget delivery.
 	queue *transport.OutboundQueue
+
+	// sendLog counts sends for the abuse watch. Nil: nobody counts.
+	sendLog SendLog
+}
+
+// SendLog counts what was handed to other mail servers. It is never told to
+// whom, or what.
+type SendLog interface {
+	RecordSend(ctx context.Context, senderPubkey, messageID string, recipients, refused int) error
+}
+
+// WithSendLog counts sends in l. Returns the service for chaining.
+func (s *Service) WithSendLog(l SendLog) *Service {
+	s.sendLog = l
+	return s
+}
+
+// countSend records a send in the background: the sender must not wait for it,
+// and a send is not undone because it could not be counted.
+func (s *Service) countSend(ctx context.Context, sender, messageID string, result *transport.DeliveryResult) {
+	if s.sendLog == nil || result == nil || len(result.Recipients) == 0 {
+		return
+	}
+	refused := 0
+	for _, r := range result.Recipients {
+		if transport.Refused(r.Error) {
+			refused++
+		}
+	}
+	recipients := len(result.Recipients)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	go func() {
+		defer cancel()
+		if err := s.sendLog.RecordSend(ctx, sender, messageID, recipients, refused); err != nil {
+			s.logger.Warn("A send was not counted", zap.Error(err))
+		}
+	}()
 }
 
 // WithQueue enables durable outbound queueing. Returns the service for chaining.
@@ -364,6 +401,8 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	}
 	deliveryResult, err := s.transportMgr.Send(deliverCtx, msg)
 	cancel()
+	// Also when nobody got it: mail to unknown addresses fails at once.
+	s.countSend(ctx, req.SenderNpub, msg.MessageID, deliveryResult)
 	if err != nil {
 		// Record failure metrics
 		metrics.EmailsSentTotal.WithLabelValues("smtp", "false", "failure").Inc()

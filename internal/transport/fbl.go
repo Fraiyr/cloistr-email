@@ -75,7 +75,7 @@ func NewFBLHandler(db *sql.DB, logger *zap.Logger, opts ...FBLHandlerOption) *FB
 	}
 
 	if h.resolveSender == nil {
-		h.resolveSender = QueueSenderResolver(db)
+		h.resolveSender = SendLogResolver(db)
 	}
 
 	return h

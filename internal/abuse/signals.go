@@ -16,7 +16,7 @@ type SignalSource interface {
 	Collect(ctx context.Context, window time.Duration) ([]Signals, error)
 }
 
-// PostgresSignals derives signals from the outbound queue and bounce log.
+// PostgresSignals derives signals from the send log and bounce log.
 type PostgresSignals struct{ db *sql.DB }
 
 // NewPostgresSignals wraps a database handle.
@@ -26,9 +26,9 @@ func NewPostgresSignals(db *sql.DB) *PostgresSignals { return &PostgresSignals{d
 // process. Two queries regardless of how many accounts are active, so the scan
 // cost does not grow with the user base.
 //
-// Note the denominator's shelf life: outbound_queue rows are purged once
-// delivered and aged out, so window must stay well inside the purge horizon or
-// the send count will under-report and inflate every rate.
+// Note the denominator's shelf life: send_log rows are purged after
+// storage.SendLogKept, so window must stay well inside that or the send count
+// will under-report and inflate every rate.
 func (p *PostgresSignals) Collect(ctx context.Context, window time.Duration) ([]Signals, error) {
 	since := time.Now().Add(-window)
 	hourAgo := time.Now().Add(-time.Hour)
@@ -57,16 +57,19 @@ func (p *PostgresSignals) Collect(ctx context.Context, window time.Duration) ([]
 }
 
 // collectSends aggregates per-account outbound volume, including the last-hour
-// recipient count that drives the velocity tripwire.
+// recipient count that drives the velocity tripwire. A message refused for an
+// unknown address counts as a hard bounce: the answer came at once instead of
+// in a letter, and says the same.
 func (p *PostgresSignals) collectSends(ctx context.Context, since, hourAgo time.Time) (map[string]*Signals, error) {
 	const query = `
 		SELECT
-			metadata->>'sender_pubkey' AS pubkey,
+			sender_pubkey,
 			COUNT(*) AS messages,
-			COALESCE(SUM(jsonb_array_length(recipients)), 0) AS recipients,
-			COALESCE(SUM(jsonb_array_length(recipients)) FILTER (WHERE created_at > $2), 0) AS recipients_last_hour
-		FROM outbound_queue
-		WHERE created_at > $1 AND metadata->>'sender_pubkey' IS NOT NULL
+			COALESCE(SUM(recipients), 0) AS recipients,
+			COALESCE(SUM(recipients) FILTER (WHERE sent_at > $2), 0) AS recipients_last_hour,
+			COUNT(*) FILTER (WHERE refused > 0) AS refused
+		FROM send_log
+		WHERE sent_at > $1
 		GROUP BY 1
 	`
 
@@ -82,7 +85,7 @@ func (p *PostgresSignals) collectSends(ctx context.Context, since, hourAgo time.
 	byPubkey := make(map[string]*Signals)
 	for rows.Next() {
 		s := &Signals{}
-		if err := rows.Scan(&s.Pubkey, &s.MessagesSent, &s.RecipientsSent, &s.RecipientsLastHour); err != nil {
+		if err := rows.Scan(&s.Pubkey, &s.MessagesSent, &s.RecipientsSent, &s.RecipientsLastHour, &s.HardBounces); err != nil {
 			return nil, fmt.Errorf("scan send signals: %w", err)
 		}
 		byPubkey[s.Pubkey] = s
@@ -124,7 +127,8 @@ func (p *PostgresSignals) applyBounces(ctx context.Context, since time.Time, byP
 			return fmt.Errorf("scan bounce signals: %w", err)
 		}
 		if s, ok := byPubkey[pubkey]; ok {
-			s.HardBounces, s.SoftBounces = hard, soft
+			s.HardBounces += hard
+			s.SoftBounces = soft
 		}
 	}
 	if err := rows.Err(); err != nil {

@@ -28,6 +28,9 @@ type QueueHolder interface {
 type Config struct {
 	Thresholds Thresholds
 
+	// ReportOnly makes the detector say what it would do, and do nothing.
+	ReportOnly bool
+
 	// ThrottleTTL is how long a throttle mark lasts before expiring on its own.
 	ThrottleTTL time.Duration
 

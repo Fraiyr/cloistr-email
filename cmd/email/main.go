@@ -79,6 +79,9 @@ func main() {
 			if _, err := db.RemoveDeletedDrafts(context.Background()); err != nil {
 				logger.Error("removing deleted drafts failed", zap.Error(err))
 			}
+			if _, err := db.PurgeSendLog(context.Background()); err != nil {
+				logger.Error("purging the send log failed", zap.Error(err))
+			}
 			if err := db.BackfillThreads(context.Background()); err != nil {
 				logger.Error("thread backfill failed", zap.Error(err))
 			}
@@ -292,6 +295,7 @@ func main() {
 				}
 			}))
 	emailSvc.WithQueue(outboundQueue)
+	emailSvc.WithSendLog(db)
 	go outboundQueue.StartWorker(subscriberCtx, 30*time.Second, 20,
 		func(ctx context.Context, m *transport.QueuedMessage) error {
 			return smtpTransport.SendRaw(ctx, m.From, m.To, m.RawMessage)
@@ -306,6 +310,7 @@ func main() {
 	if cfg.AbuseDetectionEnabled && cfg.AbuseScanInterval > 0 {
 		abuseCfg := abuse.DefaultConfig()
 		abuseCfg.Thresholds.AllowAutoSuspend = cfg.AbuseAutoSuspend
+		abuseCfg.ReportOnly = !cfg.AbuseEnforce
 
 		ladder := abuse.NewLadder(abuseCfg, abuseMarks, db, outboundQueue, logger)
 		detector := abuse.NewDetector(abuse.NewPostgresSignals(db.DB()), ladder, abuseCfg, logger)

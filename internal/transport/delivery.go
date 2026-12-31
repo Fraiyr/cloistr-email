@@ -81,6 +81,10 @@ func final(err error) bool {
 		errors.Is(err, errRefusedAddress) && errors.As(err, &answer) && answer.Code >= 500
 }
 
+// Refused reports whether err is a server's final no to this very address, as
+// opposed to the message, the sender or the moment.
+func Refused(err error) bool { return errors.Is(err, errRefusedAddress) && final(err) }
+
 // submit hands over one message. A refused address does not stop the mail for
 // the others: a *DeliveryError names who was not reached, and everybody else
 // was. Any other error is about all of them.

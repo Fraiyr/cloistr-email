@@ -3,7 +3,7 @@ package transport
 import (
 	"context"
 	"database/sql"
-	"regexp"
+	"errors"
 	"testing"
 	"time"
 
@@ -155,81 +155,26 @@ func TestAttributeSenderKeepsKnownPubkey(t *testing.T) {
 	}
 }
 
-func TestQueueSenderResolverByMessageID(t *testing.T) {
+func TestSendLogResolver(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock: %v", err)
 	}
 	defer func() { _ = db.Close() }()
+	mock.ExpectQuery("FROM send_log").WithArgs("m1@cloistr.xyz").
+		WillReturnRows(sqlmock.NewRows([]string{"sender_pubkey"}).AddRow("deadbeef"))
+	mock.ExpectQuery("FROM send_log").WithArgs("unknown@elsewhere").WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("FROM send_log").WithArgs("m2@cloistr.xyz").WillReturnError(errors.New("connection lost"))
 
-	const pubkey = "deadbeef"
-	mock.ExpectQuery("FROM outbound_queue").
-		WithArgs("<original-abc123@cloistr.xyz>").
-		WillReturnRows(sqlmock.NewRows([]string{"sender_pubkey"}).AddRow(pubkey))
-
-	got, err := QueueSenderResolver(db)(context.Background(),
-		"<original-abc123@cloistr.xyz>", "nobody@example.com")
-	if err != nil {
-		t.Fatalf("resolver: %v", err)
-	}
-	if got != pubkey {
-		t.Errorf("pubkey = %q, want %q", got, pubkey)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Error(err)
-	}
-}
-
-// When the DSN carries no usable Message-ID, attribution falls back to the most
-// recent message sent to that recipient.
-func TestQueueSenderResolverFallsBackToRecipient(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	const pubkey = "cafebabe"
-	mock.ExpectQuery(regexp.QuoteMeta("recipients @> to_jsonb")).
-		WithArgs("nobody@example.com", sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"sender_pubkey"}).AddRow(pubkey))
-
-	got, err := QueueSenderResolver(db)(context.Background(), "", "nobody@example.com")
-	if err != nil {
-		t.Fatalf("resolver: %v", err)
-	}
-	if got != pubkey {
-		t.Errorf("pubkey = %q, want %q", got, pubkey)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Error(err)
-	}
-}
-
-// A message-ID miss must fall through to the recipient lookup rather than
-// giving up, since remote MTAs routinely rewrite or omit the Message-ID.
-func TestQueueSenderResolverFallsThroughOnMessageIDMiss(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	const pubkey = "cafebabe"
-	mock.ExpectQuery("message_id = ").
-		WithArgs("<unknown@elsewhere>").
-		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(regexp.QuoteMeta("recipients @> to_jsonb")).
-		WithArgs("nobody@example.com", sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"sender_pubkey"}).AddRow(pubkey))
-
-	got, err := QueueSenderResolver(db)(context.Background(),
-		"<unknown@elsewhere>", "nobody@example.com")
-	if err != nil {
-		t.Fatalf("resolver: %v", err)
-	}
-	if got != pubkey {
-		t.Errorf("pubkey = %q, want %q", got, pubkey)
+	resolve := SendLogResolver(db)
+	for _, c := range []struct {
+		id, want string
+		fails    bool
+	}{{id: "<m1@cloistr.xyz>", want: "deadbeef"}, {id: "<unknown@elsewhere>"}, {id: "<m2@cloistr.xyz>", fails: true}, {id: ""}} {
+		got, err := resolve(context.Background(), c.id, "nobody@example.com")
+		if got != c.want || (err != nil) != c.fails {
+			t.Errorf("%q: %q, %v", c.id, got, err)
+		}
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Error(err)

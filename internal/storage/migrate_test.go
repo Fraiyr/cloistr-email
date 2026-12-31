@@ -336,6 +336,31 @@ func TestMigration017AddsOnlyToListOnProduction(t *testing.T) {
 	}
 }
 
+// Migration 018 adds exactly the send_log table, twice over without harm.
+func TestMigration018AddsOnlySendLogOnProduction(t *testing.T) {
+	db := freshDB(t)
+	ctx := context.Background()
+	loadFixture(t, db, "testdata/prod_email_schema_20261006.sql")
+	if err := migratorThrough(t, db, "017_email_to_list").Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := schemaObjects(t, db)
+	if err := migratorThrough(t, db, "018_send_log").Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The migrator would skip it now, so run the statements themselves again.
+	loadFixture(t, db, "../../configs/migrations/018_send_log.sql")
+	removed, added := schemaDiff(before, schemaObjects(t, db))
+	if len(removed) != 0 || len(added) == 0 {
+		t.Fatalf("removed %q, added %q", removed, added)
+	}
+	for _, o := range added {
+		if !strings.Contains(o, "send_log") {
+			t.Errorf("018 also added %q", o)
+		}
+	}
+}
+
 // The empty-database build must produce the same objects production has: same
 // tables, columns, types, defaults, index and constraint names.
 func TestBaselineMatchesProduction(t *testing.T) {

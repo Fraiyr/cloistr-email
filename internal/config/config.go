@@ -81,6 +81,11 @@ type Config struct {
 	// only once the thresholds have been calibrated against real traffic.
 	AbuseAutoSuspend bool
 
+	// AbuseEnforce lets the ladder act. Off by default: it then only reports
+	// what it would do. It had never seen a real send before migration 018, so
+	// its thresholds are untested.
+	AbuseEnforce bool
+
 	// UsageReconcileInterval is how often this service re-measures each
 	// mailbox's stored bytes and corrects its component of the shared platform
 	// storage quota. Zero disables reconciliation.
@@ -165,6 +170,7 @@ func Load() (*Config, error) {
 		AbuseDetectionEnabled: getEnvBool("ABUSE_DETECTION_ENABLED", true),
 		AbuseScanInterval:     getEnvDuration("ABUSE_SCAN_INTERVAL", 15*time.Minute),
 		AbuseAutoSuspend:      getEnvBool("ABUSE_AUTO_SUSPEND", false),
+		AbuseEnforce:          getEnvBool("ABUSE_ENFORCE", false),
 
 		// Storage quota reconciliation
 		UsageReconcileInterval: getEnvDuration("USAGE_RECONCILE_INTERVAL", 6*time.Hour),

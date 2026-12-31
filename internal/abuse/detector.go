@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/metrics"
 )
 
 // Detector runs the ladder on a schedule: collect signals for every active
@@ -19,11 +21,15 @@ type Detector struct {
 	ladder  *Ladder
 	cfg     Config
 	logger  *zap.Logger
+
+	// reported is the rung last reported per account, so that a report-only scan
+	// says each change once and not every 15 minutes.
+	reported map[string]Rung
 }
 
 // NewDetector builds the scanner.
 func NewDetector(signals SignalSource, ladder *Ladder, cfg Config, logger *zap.Logger) *Detector {
-	return &Detector{signals: signals, ladder: ladder, cfg: cfg, logger: logger}
+	return &Detector{signals: signals, ladder: ladder, cfg: cfg, logger: logger, reported: map[string]Rung{}}
 }
 
 // ScanResult summarises one pass, for logging and tests.
@@ -31,7 +37,8 @@ type ScanResult struct {
 	// Evaluated is how many active senders were judged.
 	Evaluated int
 
-	// Actioned counts accounts whose applied rung was above RungNone.
+	// Actioned counts accounts whose applied rung was above RungNone; when only
+	// reporting, the rung they earned.
 	Actioned int
 
 	// ByRung breaks the actioned accounts down by applied rung.
@@ -50,6 +57,14 @@ func (d *Detector) Scan(ctx context.Context) (ScanResult, error) {
 		return result, err
 	}
 
+	earned := make(map[string]Rung)
+	warrantedBy := make(map[Rung]int)
+	defer func() {
+		for _, r := range []Rung{RungWarn, RungThrottle, RungHold, RungSuspend} {
+			metrics.AbuseWarrantedAccounts.WithLabelValues(r.String()).Set(float64(warrantedBy[r]))
+		}
+	}()
+
 	for _, s := range signals {
 		if s.Pubkey == "" {
 			continue
@@ -57,6 +72,23 @@ func (d *Detector) Scan(ctx context.Context) (ScanResult, error) {
 		result.Evaluated++
 
 		warranted, reason := d.cfg.Thresholds.Evaluate(s)
+
+		warrantedBy[warranted]++
+
+		if d.cfg.ReportOnly {
+			if warranted > RungNone {
+				earned[s.Pubkey] = warranted
+				result.Actioned++
+				result.ByRung[warranted]++
+				if d.reported[s.Pubkey] != warranted {
+					d.logger.Warn("Abuse detection would act on an account; it only reports",
+						zap.String("pubkey", s.Pubkey),
+						zap.String("rung", warranted.String()),
+						zap.String("reason", reason))
+				}
+			}
+			continue
+		}
 
 		applied, err := d.ladder.Apply(ctx, s.Pubkey, warranted, reason)
 		if err != nil {
@@ -73,6 +105,7 @@ func (d *Detector) Scan(ctx context.Context) (ScanResult, error) {
 		}
 	}
 
+	d.reported = earned
 	return result, nil
 }
 
@@ -85,6 +118,7 @@ func (d *Detector) Run(ctx context.Context, interval time.Duration) {
 	d.logger.Info("Abuse detection ladder started",
 		zap.Duration("interval", interval),
 		zap.Duration("window", d.cfg.Thresholds.Window),
+		zap.Bool("report_only", d.cfg.ReportOnly),
 		zap.Bool("auto_suspend", d.cfg.Thresholds.AllowAutoSuspend))
 
 	for {
@@ -98,7 +132,7 @@ func (d *Detector) Run(ctx context.Context, interval time.Duration) {
 				d.logger.Error("Abuse detection scan failed", zap.Error(err))
 				continue
 			}
-			if result.Actioned > 0 {
+			if result.Actioned > 0 && !d.cfg.ReportOnly {
 				d.logger.Warn("Abuse detection scan actioned accounts",
 					zap.Int("evaluated", result.Evaluated),
 					zap.Int("actioned", result.Actioned),

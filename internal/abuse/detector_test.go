@@ -9,6 +9,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type stubSignals struct {
@@ -113,10 +114,10 @@ func TestPostgresSignalsJoinsSendsAndBounces(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	mock.ExpectQuery("FROM outbound_queue").
-		WillReturnRows(sqlmock.NewRows([]string{"pubkey", "messages", "recipients", "recipients_last_hour"}).
-			AddRow("alice", 120, 300, 40).
-			AddRow("bob", 10, 12, 2))
+	mock.ExpectQuery("FROM send_log").
+		WillReturnRows(sqlmock.NewRows([]string{"pubkey", "messages", "recipients", "recipients_last_hour", "refused"}).
+			AddRow("alice", 120, 300, 40, 5).
+			AddRow("bob", 10, 12, 2, 1))
 
 	mock.ExpectQuery("FROM email_bounces").
 		WillReturnRows(sqlmock.NewRows([]string{"sender_pubkey", "hard", "soft"}).
@@ -143,8 +144,8 @@ func TestPostgresSignalsJoinsSendsAndBounces(t *testing.T) {
 	}
 
 	alice := byPubkey["alice"]
-	if alice.MessagesSent != 120 || alice.HardBounces != 45 || alice.RecipientsLastHour != 40 {
-		t.Errorf("alice = %+v, want messages=120 hard=45 lastHour=40", alice)
+	if alice.MessagesSent != 120 || alice.HardBounces != 50 || alice.RecipientsLastHour != 40 {
+		t.Errorf("alice = %+v, want messages=120 hard=50 (45 bounced, 5 refused at once) lastHour=40", alice)
 	}
 	if alice.Complaints != 4 {
 		t.Errorf("alice.Complaints = %d, want 4", alice.Complaints)
@@ -167,8 +168,8 @@ func TestPostgresSignalsToleratesMissingTables(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	mock.ExpectQuery(regexp.QuoteMeta("FROM outbound_queue")).
-		WillReturnError(errors.New(`relation "outbound_queue" does not exist`))
+	mock.ExpectQuery(regexp.QuoteMeta("FROM send_log")).
+		WillReturnError(errors.New(`relation "send_log" does not exist`))
 
 	got, err := NewPostgresSignals(db).Collect(t.Context(), 24*time.Hour)
 	if err != nil {
@@ -182,7 +183,7 @@ func TestPostgresSignalsToleratesMissingTables(t *testing.T) {
 // email_complaints only exists once migration 010 is applied, so on any
 // deployment running ahead of that migration the first account with sends will
 // drive this query against a table that is not there. Missing-relation
-// tolerance for outbound_queue is not enough: Collect early-returns at zero
+// tolerance for send_log is not enough: Collect early-returns at zero
 // senders, so the complaint path is only reached once real traffic exists.
 func TestPostgresSignalsToleratesMissingComplaintsTable(t *testing.T) {
 	db, mock, err := sqlmock.New()
@@ -191,9 +192,9 @@ func TestPostgresSignalsToleratesMissingComplaintsTable(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	mock.ExpectQuery(regexp.QuoteMeta("FROM outbound_queue")).
-		WillReturnRows(sqlmock.NewRows([]string{"pubkey", "messages", "recipients", "recipients_last_hour"}).
-			AddRow("alice", 50, 80, 5))
+	mock.ExpectQuery(regexp.QuoteMeta("FROM send_log")).
+		WillReturnRows(sqlmock.NewRows([]string{"pubkey", "messages", "recipients", "recipients_last_hour", "refused"}).
+			AddRow("alice", 50, 80, 5, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM email_bounces")).
 		WillReturnRows(sqlmock.NewRows([]string{"sender_pubkey", "hard", "soft"}).AddRow("alice", 2, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM email_complaints")).
@@ -225,9 +226,9 @@ func TestPostgresSignalsToleratesMissingBouncesTable(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	mock.ExpectQuery(regexp.QuoteMeta("FROM outbound_queue")).
-		WillReturnRows(sqlmock.NewRows([]string{"pubkey", "messages", "recipients", "recipients_last_hour"}).
-			AddRow("alice", 50, 900, 900))
+	mock.ExpectQuery(regexp.QuoteMeta("FROM send_log")).
+		WillReturnRows(sqlmock.NewRows([]string{"pubkey", "messages", "recipients", "recipients_last_hour", "refused"}).
+			AddRow("alice", 50, 900, 900, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM email_bounces")).
 		WillReturnError(errors.New(`relation "email_bounces" does not exist`))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM email_complaints")).
@@ -239,5 +240,43 @@ func TestPostgresSignalsToleratesMissingBouncesTable(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].RecipientsLastHour != 900 {
 		t.Fatalf("got %+v, want the velocity signal to survive", got)
+	}
+}
+
+// When only reporting, nothing is applied, and each change is said once.
+func TestReportOnlyDoesNothing(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ReportOnly = true
+	ladder, marks, state, queue := newTestLadder(cfg)
+	core, logs := observer.New(zap.WarnLevel)
+	src := &stubSignals{signals: []Signals{
+		{Pubkey: "held", MessagesSent: 100, HardBounces: 40},
+		{Pubkey: "fast", RecipientsLastHour: 501},
+		{Pubkey: "clean", MessagesSent: 100},
+	}}
+	d := NewDetector(src, ladder, cfg, zap.New(core))
+	for range 2 {
+		result, err := d.Scan(t.Context())
+		if err != nil || result.Evaluated != 3 || result.ByRung[RungHold] != 2 {
+			t.Fatalf("%+v, %v", result, err)
+		}
+	}
+	if logs.Len() != 2 {
+		t.Errorf("%d reports for two accounts in two scans, want 2", logs.Len())
+	}
+	src.signals = nil
+	_, _ = d.Scan(t.Context())
+	src.signals = []Signals{{Pubkey: "fast", RecipientsLastHour: 501}}
+	_, _ = d.Scan(t.Context())
+	if logs.Len() != 3 {
+		t.Errorf("%d reports, want a third when it happens again", logs.Len())
+	}
+	if len(state.enabled) != 0 || queue.held != 0 {
+		t.Errorf("acted: send state %v, queue %v", state.enabled, queue.held)
+	}
+	for _, who := range []string{"held", "fast"} {
+		if _, marked, _ := marks.Get(t.Context(), who); marked {
+			t.Errorf("%s was marked", who)
+		}
 	}
 }
