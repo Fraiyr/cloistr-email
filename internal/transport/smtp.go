@@ -155,7 +155,7 @@ func (t *SMTPTransport) Type() TransportType {
 // Send delivers a message via SMTP
 func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult, error) {
 	t.logger.Debug("Sending email via SMTP",
-		zap.Int("recipients", len(msg.ToAddresses)+len(msg.CCAddresses)+len(msg.BCCAddresses)))
+		zap.Int("recipient_count", len(msg.ToAddresses)+len(msg.CCAddresses)+len(msg.BCCAddresses)))
 
 	result := &DeliveryResult{
 		Transport: TransportSMTP,
@@ -246,7 +246,7 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 
 	t.logger.Info("Email sent successfully via SMTP",
 		zap.String("message_id", msg.MessageID),
-		zap.Int("recipients", len(allRecipients)),
+		zap.Int("recipient_count", len(allRecipients)),
 		zap.Int("not_delivered", len(allRecipients)-delivered-unknown),
 		zap.Int("not_known", unknown))
 
@@ -859,13 +859,13 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain string, encrypt
 			t.logger.Warn("A mail server did not take the message for everybody",
 				zap.String("mx", host),
 				zap.String("domain", domain),
-				zap.Int("recipients", len(to)),
+				zap.Int("recipient_count", len(to)),
 				zap.Int("failed", len(failed)),
 				zap.Error(err))
 			continue
 		}
 		// Without the domain: one person's own domain names them.
-		t.logger.Info("Direct delivery successful", zap.Int("recipients", len(to)))
+		t.logger.Info("Direct delivery successful", zap.Int("recipient_count", len(to)))
 	}
 	return append(missed, open...)
 }

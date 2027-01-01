@@ -21,7 +21,6 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip19"
-	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -100,8 +99,7 @@ func chattyServer(t *testing.T) (host string, port int) {
 // show what they wrote.
 func TestNoLineHoldsPersonalContent(t *testing.T) {
 	var log lines
-	logger := zap.New(logsafe.Wrap(zapcore.NewCore(
-		zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()), zapcore.AddSync(&log), zapcore.DebugLevel)))
+	logger := logsafe.To(&log, zapcore.DebugLevel)
 	ctx := context.Background()
 
 	f := newInboundFixtureLogging(t, logger)
@@ -187,7 +185,7 @@ func TestNoLineHoldsPersonalContent(t *testing.T) {
 	}
 
 	got := log.String()
-	for _, must := range []string{"Message received", "Stored inbound email", "Email sent successfully via SMTP", `"not_delivered": 1`, pub[:8]} {
+	for _, must := range []string{"Message received", "Stored inbound email", "Email sent successfully via SMTP", `"not_delivered":1`, pub[:8]} {
 		if !strings.Contains(got, must) {
 			t.Errorf("the log lacks %q, so this test does not see what it should", must)
 		}

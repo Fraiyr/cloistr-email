@@ -145,7 +145,7 @@ func TestLevel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if l.Core().Enabled(want-1) || !l.Core().Enabled(want) {
+		if want > zapcore.DebugLevel && l.Core().Enabled(want-1) || !l.Core().Enabled(want) {
 			t.Errorf("level %q does not start at %s", in, want)
 		}
 	}

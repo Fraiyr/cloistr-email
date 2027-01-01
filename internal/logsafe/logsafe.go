@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net/netip"
 	"net/textproto"
 	"net/url"
@@ -19,6 +21,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	shared "git.aegis-hq.xyz/coldforge/cloistr-common/logsafe"
+	"git.aegis-hq.xyz/coldforge/cloistr-common/logsafe/zapsafe"
 	"github.com/lib/pq"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -68,10 +72,24 @@ func New(level string) (*zap.Logger, error) {
 	if err != nil || strings.TrimSpace(level) == "" {
 		lvl = zapcore.InfoLevel
 	}
-	cfg := zap.NewDevelopmentConfig()
-	cfg.Development = false
-	cfg.Level = zap.NewAtomicLevelAt(lvl)
-	return cfg.Build(zap.WrapCore(Wrap), zap.AddStacktrace(zapcore.ErrorLevel))
+	return To(os.Stdout, lvl), nil
+}
+
+// To is the service's logger for lvl and above. It writes JSON lines to w. Two filters stand in a row: ours, which hides
+// every text field that is not on the list and knows a foreign server's words in
+// an error, and then the one all Cloistr services share, which knows names and
+// shapes that are never to be written.
+func To(w io.Writer, lvl zapcore.Level) *zap.Logger {
+	from := slog.LevelInfo
+	switch {
+	case lvl <= zapcore.DebugLevel:
+		from = slog.LevelDebug
+	case lvl == zapcore.WarnLevel:
+		from = slog.LevelWarn
+	case lvl > zapcore.WarnLevel:
+		from = slog.LevelError
+	}
+	return zap.New(Wrap(zapsafe.ZapCore(shared.New(w, from))), zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel))
 }
 
 // Wrap returns a core that hides and cleans before core writes.

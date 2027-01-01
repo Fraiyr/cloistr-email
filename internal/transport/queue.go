@@ -206,7 +206,7 @@ func (q *OutboundQueue) Enqueue(ctx context.Context, msg *QueuedMessage) error {
 	q.logger.Debug("Message enqueued",
 		zap.String("id", msg.ID),
 		zap.String("message_id", msg.MessageID),
-		zap.Int("recipients", len(msg.To)))
+		zap.Int("recipient_count", len(msg.To)))
 
 	return nil
 }

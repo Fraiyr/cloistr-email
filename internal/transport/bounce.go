@@ -124,7 +124,7 @@ func (h *BounceHandler) RecordOutboundFailure(ctx context.Context, messageID, se
 
 	h.logger.Debug("Recording outbound failure as bounce",
 		zap.String("message_id", messageID),
-		zap.Int("recipients", len(recipients)),
+		zap.Int("recipient_count", len(recipients)),
 		zap.String("bounce_type", string(bounceType)))
 
 	// Record a bounce for each recipient
@@ -378,7 +378,7 @@ func (h *BounceHandler) IsBounce(from string, data []byte) bool {
 // ProcessBounce processes a bounce message
 func (h *BounceHandler) ProcessBounce(ctx context.Context, from string, to []string, data []byte) error {
 	h.logger.Debug("Processing bounce message",
-		zap.Int("recipients", len(to)))
+		zap.Int("recipient_count", len(to)))
 
 	// Parse the bounce message
 	bounceInfo, err := h.parseBounce(data)

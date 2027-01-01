@@ -75,7 +75,7 @@ func NewInboundProcessor(db *storage.PostgreSQL, nip05Resolver *encryption.NIP05
 // HandleMessage implements transport.MessageHandler
 func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []string, data []byte) error {
 	p.logger.Debug("Processing inbound message",
-		zap.Int("recipients", len(to)),
+		zap.Int("recipient_count", len(to)),
 		zap.Int("size", len(data)))
 
 	// Parse the message

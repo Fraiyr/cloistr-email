@@ -177,34 +177,21 @@ func TestGetRelayPrefsIntegration(t *testing.T) {
 	t.Logf("Got relay preferences from source: %s", prefs.Source)
 }
 
-func TestGetReadWriteRelays(t *testing.T) {
-	logger := zap.NewNop()
-
-	// cloistr-common v0.4.0 has no built-in Cloistr URLs, so the fallback
-	// needs them set explicitly. Nothing listens on these, so every lookup
-	// fails fast and the client falls back to CloistrRelay as the default.
-	const fallbackRelay = "ws://127.0.0.1:1"
-	cfg := relayprefs.Config{
+// A failed lookup must not read as "this user has no preferences".
+func TestRelaysThatCannotBeReadAreAnError(t *testing.T) {
+	// Nothing listens here.
+	client := NewClientWithConfig(relayprefs.Config{
 		UseCloistrFallback: true,
 		CloistrDiscovery:   "http://127.0.0.1:1",
-		CloistrRelay:       fallbackRelay,
-		CacheTTL:           1 * time.Minute,
-	}
-
-	client := NewClientWithConfig(cfg, logger)
+		CloistrRelay:       "ws://127.0.0.1:1",
+		CacheTTL:           time.Minute,
+	}, zap.NewNop())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
 	pubkey := "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
 
-	// Test GetReadRelays
-	readRelays, err := client.GetReadRelays(ctx, pubkey)
-	assert.NoError(t, err)
-	// Should return the fallback relay
-	assert.Contains(t, readRelays, fallbackRelay)
-
-	// Test GetWriteRelays
-	writeRelays, err := client.GetWriteRelays(ctx, pubkey)
-	assert.NoError(t, err)
-	assert.Contains(t, writeRelays, fallbackRelay)
+	_, err := client.GetReadRelays(ctx, pubkey)
+	assert.ErrorIs(t, err, relayprefs.ErrReadFailed)
+	_, err = client.GetWriteRelays(ctx, pubkey)
+	assert.ErrorIs(t, err, relayprefs.ErrReadFailed)
 }

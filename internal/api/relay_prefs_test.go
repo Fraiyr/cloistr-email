@@ -38,8 +38,9 @@ func TestRelayPrefsTakesOnlyAKey(t *testing.T) {
 	if len(asked) != 0 {
 		t.Errorf("discovery was asked for %q", asked)
 	}
+	// Discovery knows nobody, and there is no relay to ask: no preferences.
 	get(strings.Repeat("aB", 32))
-	if len(asked) == 0 || !strings.Contains(asked[0], strings.Repeat("aB", 32)) {
+	if len(asked) == 0 || !strings.Contains(asked[0], strings.Repeat("ab", 32)) {
 		t.Errorf("a real key did not reach discovery: %q", asked)
 	}
 }
