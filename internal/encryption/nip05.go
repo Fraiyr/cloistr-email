@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/metrics"
 	"go.uber.org/zap"
 )
@@ -125,7 +126,7 @@ func (r *NIP05Resolver) ResolvePubkey(ctx context.Context, email string) (string
 	r.cacheMu.RLock()
 	if entry, ok := r.cache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
 		r.cacheMu.RUnlock()
-		r.logger.Debug("NIP-05 cache hit", zap.String("email", email))
+		r.logger.Debug("NIP-05 cache hit")
 		metrics.NIP05LookupsTotal.WithLabelValues("cached").Inc()
 		return entry.pubkey, nil
 	}
@@ -144,7 +145,7 @@ func (r *NIP05Resolver) ResolvePubkey(ctx context.Context, email string) (string
 		RawQuery: url.Values{"name": {name}}.Encode(),
 	}).String()
 
-	r.logger.Debug("Querying NIP-05", zap.String("url", lookupURL))
+	r.logger.Debug("Querying NIP-05")
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lookupURL, nil)
 	if err != nil {
@@ -225,7 +226,6 @@ func (r *NIP05Resolver) ResolvePubkey(ctx context.Context, email string) (string
 	r.cacheMu.Unlock()
 
 	r.logger.Info("NIP-05 resolved",
-		zap.String("email", email),
 		zap.String("pubkey", truncatePubkey(pubkey)))
 
 	return pubkey, nil
@@ -293,7 +293,7 @@ func (c *CompositeKeyResolver) ResolvePubkey(ctx context.Context, email string) 
 		}
 		lastErr = err
 		c.logger.Debug("Resolver failed, trying next",
-			zap.String("email", email),
+			zap.String("domain", logsafe.Domain(email)),
 			zap.Error(err))
 	}
 

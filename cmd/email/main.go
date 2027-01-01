@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/blobseal"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"github.com/nbd-wtf/go-nostr/nip19"
 	"net/http"
 	"os"
@@ -35,18 +36,22 @@ import (
 )
 
 func main() {
-	// Initialize logger
-	logger, err := zap.NewDevelopment()
+	// Load configuration, then the logger: its level is part of it.
+	cfg, cfgErr := config.Load()
+	level := ""
+	if cfgErr == nil {
+		level = cfg.LogLevel
+	}
+	logger, err := logsafe.New(level)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
 	}
 	defer func() { _ = logger.Sync() }()
-
-	// Load configuration
-	cfg, err := config.Load()
-	if err != nil {
-		logger.Fatal("Failed to load configuration", zap.Error(err))
+	logsafe.TakeOverStdLog(logger)
+	storage.SetCacheLogger(logger)
+	if cfgErr != nil {
+		logger.Fatal("Failed to load configuration", zap.Error(cfgErr))
 	}
 
 	logger.Info("Starting coldforge-email service",
@@ -344,6 +349,7 @@ func main() {
 
 	// Start API server
 	apiServer := &http.Server{
+		ErrorLog:    logsafe.StdLog(logger),
 		Addr:        cfg.ListenAddr,
 		Handler:     router,
 		ReadTimeout: 15 * time.Second,
@@ -362,8 +368,9 @@ func main() {
 	metricsRouter.Handle("/metrics", promhttp.Handler())
 
 	metricsServer := &http.Server{
-		Addr:    cfg.MetricsAddr,
-		Handler: metricsRouter,
+		ErrorLog: logsafe.StdLog(logger),
+		Addr:     cfg.MetricsAddr,
+		Handler:  metricsRouter,
 	}
 
 	// Initialize inbound SMTP server if enabled
@@ -606,6 +613,17 @@ func buildRouter(
 	return router
 }
 
+// routeOf names the route a request matched, such as /api/v2/email/{id}. The
+// address itself is the caller's text and can hold anything.
+func routeOf(r *http.Request) string {
+	if route := mux.CurrentRoute(r); route != nil {
+		if t, err := route.GetPathTemplate(); err == nil {
+			return t
+		}
+	}
+	return "(none)"
+}
+
 // loggingMiddleware logs HTTP requests and records metrics
 func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -622,10 +640,9 @@ func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 			// Log the request
 			logger.Info("HTTP request",
 				zap.String("method", r.Method),
-				zap.String("path", r.URL.Path), // not the query: it can hold searches and addresses
+				zap.String("route", routeOf(r)),
 				zap.Int("status", wrapped.statusCode),
 				zap.Duration("duration", duration),
-				zap.String("remote_addr", r.RemoteAddr),
 			)
 
 			// Record metrics

@@ -75,8 +75,7 @@ func NewInboundProcessor(db *storage.PostgreSQL, nip05Resolver *encryption.NIP05
 // HandleMessage implements transport.MessageHandler
 func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []string, data []byte) error {
 	p.logger.Debug("Processing inbound message",
-		zap.String("envelope_from", from),
-		zap.Strings("envelope_to", to),
+		zap.Int("recipients", len(to)),
 		zap.Int("size", len(data)))
 
 	// Parse the message
@@ -105,8 +104,7 @@ func (p *InboundProcessor) HandleMessage(ctx context.Context, from string, to []
 		verifyResult = p.verifier.Verify(ctx, verifiable)
 		p.logger.Debug("Nostr signature verification",
 			zap.Bool("valid", verifyResult.Valid),
-			zap.Bool("nip05_verified", verifyResult.NIP05Verified),
-			zap.String("reason", verifyResult.Reason))
+			zap.Bool("nip05_verified", verifyResult.NIP05Verified))
 	}
 
 	return p.deliver(ctx, parsed, to, verifyResult)
@@ -707,7 +705,7 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 	}
 	if delivered {
 		// A sender's retry, or two aliases of one mailbox.
-		p.logger.Info("Message already in this mailbox", zap.String("recipient", recipient))
+		p.logger.Info("Message already in this mailbox")
 		return nil
 	}
 	email.MessageID = &id
@@ -722,9 +720,6 @@ func (p *InboundProcessor) storeForRecipient(ctx context.Context, parsed *Parsed
 
 	p.logger.Info("Stored inbound email",
 		zap.String("id", email.ID),
-		zap.String("from", parsed.From),
-		zap.String("to", recipient),
-		zap.String("subject", parsed.Subject),
 		zap.Bool("encrypted", parsed.IsEncrypted),
 		zap.Int("attachments", len(parsed.Attachments)),
 		zap.Bool("nostr_verified", email.NostrVerified))

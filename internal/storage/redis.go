@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/auth"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
@@ -24,7 +25,7 @@ var _ auth.SessionStore = (*RedisSessionStore)(nil)
 
 // NewRedisSessionStore creates a new Redis session store
 func NewRedisSessionStore(redisURL string, logger *zap.Logger) (*RedisSessionStore, error) {
-	logger.Info("Initializing Redis session store", zap.String("url", maskDatabaseURL(redisURL)))
+	logger.Info("Initializing Redis session store")
 
 	opt, err := redis.ParseURL(redisURL)
 	if err != nil {
@@ -60,7 +61,6 @@ const (
 // SaveSession saves a session to Redis
 func (s *RedisSessionStore) SaveSession(ctx context.Context, session *auth.Session) error {
 	s.logger.Debug("Saving session",
-		zap.String("id", session.ID),
 		zap.String("user_id", session.UserID))
 
 	// Serialize session to JSON
@@ -89,13 +89,13 @@ func (s *RedisSessionStore) SaveSession(ctx context.Context, session *auth.Sessi
 		return fmt.Errorf("failed to save session token index: %w", err)
 	}
 
-	s.logger.Debug("Session saved successfully", zap.String("id", session.ID))
+	s.logger.Debug("Session saved successfully")
 	return nil
 }
 
 // GetSession retrieves a session from Redis by ID
 func (s *RedisSessionStore) GetSession(ctx context.Context, sessionID string) (*auth.Session, error) {
-	s.logger.Debug("Getting session", zap.String("id", sessionID))
+	s.logger.Debug("Getting session")
 
 	key := sessionPrefix + sessionID
 	data, err := s.client.Get(ctx, key).Bytes()
@@ -134,7 +134,7 @@ func (s *RedisSessionStore) GetSessionByToken(ctx context.Context, token string)
 
 // DeleteSession removes a session from Redis
 func (s *RedisSessionStore) DeleteSession(ctx context.Context, sessionID string) error {
-	s.logger.Debug("Deleting session", zap.String("id", sessionID))
+	s.logger.Debug("Deleting session")
 
 	// First get the session to find the token
 	session, err := s.GetSession(ctx, sessionID)
@@ -154,13 +154,13 @@ func (s *RedisSessionStore) DeleteSession(ctx context.Context, sessionID string)
 		s.client.Del(ctx, tokenKey) // Ignore error for token cleanup
 	}
 
-	s.logger.Debug("Session deleted successfully", zap.String("id", sessionID))
+	s.logger.Debug("Session deleted successfully")
 	return nil
 }
 
 // SetNIP46Challenge stores a NIP-46 challenge with associated data
 func (s *RedisSessionStore) SetNIP46Challenge(ctx context.Context, challengeID string, data *auth.ChallengeData, ttl time.Duration) error {
-	s.logger.Debug("Setting NIP-46 challenge", zap.String("challenge_id", challengeID))
+	s.logger.Debug("Setting NIP-46 challenge")
 
 	// Serialize challenge data to JSON
 	jsonData, err := json.Marshal(data)
@@ -173,13 +173,13 @@ func (s *RedisSessionStore) SetNIP46Challenge(ctx context.Context, challengeID s
 		return fmt.Errorf("failed to save challenge: %w", err)
 	}
 
-	s.logger.Debug("Challenge saved successfully", zap.String("challenge_id", challengeID))
+	s.logger.Debug("Challenge saved successfully")
 	return nil
 }
 
 // GetNIP46Challenge retrieves a NIP-46 challenge
 func (s *RedisSessionStore) GetNIP46Challenge(ctx context.Context, challengeID string) (*auth.ChallengeData, error) {
-	s.logger.Debug("Getting NIP-46 challenge", zap.String("challenge_id", challengeID))
+	s.logger.Debug("Getting NIP-46 challenge")
 
 	key := nip46ChallengePrefix + challengeID
 	data, err := s.client.Get(ctx, key).Bytes()
@@ -223,7 +223,7 @@ func (s *RedisSessionStore) ConsumeNIP46Challenge(ctx context.Context, challenge
 
 // DeleteNIP46Challenge removes a NIP-46 challenge from Redis
 func (s *RedisSessionStore) DeleteNIP46Challenge(ctx context.Context, challengeID string) error {
-	s.logger.Debug("Deleting NIP-46 challenge", zap.String("challenge_id", challengeID))
+	s.logger.Debug("Deleting NIP-46 challenge")
 
 	key := nip46ChallengePrefix + challengeID
 	if err := s.client.Del(ctx, key).Err(); err != nil {
@@ -247,4 +247,14 @@ func (s *RedisSessionStore) Close() error {
 // GetClient returns the underlying Redis client for advanced operations
 func (s *RedisSessionStore) GetClient() *redis.Client {
 	return s.client
+}
+
+// SetCacheLogger sends the cache library's own messages through logger. It is
+// one setting for the whole process.
+func SetCacheLogger(logger *zap.Logger) { redis.SetLogger(cacheLogger{logger}) }
+
+type cacheLogger struct{ logger *zap.Logger }
+
+func (c cacheLogger) Printf(_ context.Context, format string, v ...interface{}) {
+	c.logger.Warn("cache: " + logsafe.Error(fmt.Errorf(format, v...)))
 }

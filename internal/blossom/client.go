@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"go.uber.org/zap"
 )
 
@@ -40,6 +41,11 @@ type StatusError struct {
 
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("upload returned status %d: %s", e.Code, e.Reason)
+}
+
+// LogText leaves out the server's own words.
+func (e *StatusError) LogText() string {
+	return fmt.Sprintf("upload returned status %d", e.Code)
 }
 
 // hashPattern matches a 64-char lowercase hex sha256 address.
@@ -269,7 +275,7 @@ func (c *Client) deleteFrom(ctx context.Context, server, hash, authHeader string
 	defer func() { _ = resp.Body.Close() }()
 	// 404 means the blob is already gone — treat as success for GC purposes.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
-		return fmt.Errorf("delete returned status %d: %s", resp.StatusCode, readReason(resp))
+		return fmt.Errorf("delete returned status %d: %w", resp.StatusCode, logsafe.Foreign(readReason(resp)))
 	}
 	return nil
 }

@@ -53,8 +53,8 @@ func TestRedisStartupDoesNotLeakPassword(t *testing.T) {
 				t.Errorf("error carries password fragment %q: %v", part, err)
 			}
 		}
-		if !strings.Contains(got, "127.0.0.1") {
-			t.Errorf("masked URL should still show the host; logs:\n%s", got)
+		if strings.Contains(got, "redis://") {
+			t.Errorf("log carries the connection string:\n%s", got)
 		}
 	}
 }

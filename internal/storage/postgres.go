@@ -26,7 +26,7 @@ type PostgreSQL struct {
 
 // NewPostgres creates a new PostgreSQL database connection
 func NewPostgres(databaseURL string, logger *zap.Logger) (*PostgreSQL, error) {
-	logger.Info("Initializing PostgreSQL", zap.String("url", maskDatabaseURL(databaseURL)))
+	logger.Info("Initializing PostgreSQL")
 
 	db, err := sql.Open("postgres", databaseURL)
 	if err != nil {
@@ -511,8 +511,6 @@ func (db *PostgreSQL) DiscardEmail(ctx context.Context, id string) error {
 // mailbox already has the message.
 func (db *PostgreSQL) CreateEmail(ctx context.Context, email *Email) error {
 	db.logger.Debug("Creating email",
-		zap.String("from", email.FromAddress),
-		zap.String("to", email.ToAddress),
 		zap.String("direction", email.Direction))
 
 	if email.ID == "" {
@@ -980,7 +978,7 @@ func (db *PostgreSQL) MarkEmailAsUnread(ctx context.Context, id string) error {
 
 // AddEmailLabel appends a label to an email if it is not already present.
 func (db *PostgreSQL) AddEmailLabel(ctx context.Context, id, label string) error {
-	db.logger.Debug("Adding label to email", zap.String("id", id), zap.String("label", label))
+	db.logger.Debug("Adding label to email", zap.String("id", id))
 
 	_, err := db.db.ExecContext(ctx, `
 		UPDATE emails
@@ -995,7 +993,7 @@ func (db *PostgreSQL) AddEmailLabel(ctx context.Context, id, label string) error
 
 // RemoveEmailLabel removes a label from an email.
 func (db *PostgreSQL) RemoveEmailLabel(ctx context.Context, id, label string) error {
-	db.logger.Debug("Removing label from email", zap.String("id", id), zap.String("label", label))
+	db.logger.Debug("Removing label from email", zap.String("id", id))
 
 	_, err := db.db.ExecContext(ctx, `
 		UPDATE emails
@@ -1401,8 +1399,7 @@ var ErrContactNotFound = errors.New("contact not found")
 // is brought back with the new details (the unique key covers deleted rows).
 func (db *PostgreSQL) CreateContact(ctx context.Context, contact *Contact) error {
 	db.logger.Debug("Creating contact",
-		zap.String("mailbox_pubkey", contact.MailboxPubkey),
-		zap.String("email", contact.Email))
+		zap.String("mailbox_pubkey", contact.MailboxPubkey))
 
 	if contact.ID == "" {
 		contact.ID = uuid.New().String()
@@ -1469,7 +1466,7 @@ func (db *PostgreSQL) GetContact(ctx context.Context, mailboxPubkey, id string) 
 
 // GetContactByEmail retrieves a contact by email for a user
 func (db *PostgreSQL) GetContactByEmail(ctx context.Context, mailboxPubkey, email string) (*Contact, error) {
-	db.logger.Debug("Getting contact by email", zap.String("mailbox_pubkey", mailboxPubkey), zap.String("email", email))
+	db.logger.Debug("Getting contact by email", zap.String("mailbox_pubkey", mailboxPubkey))
 
 	query := `
 		SELECT id, mailbox_pubkey, email, name, npub, notes, organization, phone,
@@ -1557,7 +1554,7 @@ func (db *PostgreSQL) ListContacts(ctx context.Context, mailboxPubkey string, op
 
 // SearchContacts searches contacts by name or email
 func (db *PostgreSQL) SearchContacts(ctx context.Context, mailboxPubkey, query string, limit int) ([]*Contact, error) {
-	db.logger.Debug("Searching contacts", zap.String("mailbox_pubkey", mailboxPubkey), zap.String("query", query))
+	db.logger.Debug("Searching contacts", zap.String("mailbox_pubkey", mailboxPubkey))
 
 	if limit <= 0 {
 		limit = 10
@@ -1721,7 +1718,7 @@ func (db *PostgreSQL) GetAttachmentsByEmail(ctx context.Context, emailID string)
 
 // CacheNIP05 caches a NIP-05 lookup result
 func (db *PostgreSQL) CacheNIP05(ctx context.Context, email string, npub *string, ttl time.Duration) error {
-	db.logger.Debug("Caching NIP-05 lookup", zap.String("email", email))
+	db.logger.Debug("Caching NIP-05 lookup")
 
 	valid := npub != nil
 
@@ -1746,7 +1743,7 @@ func (db *PostgreSQL) CacheNIP05(ctx context.Context, email string, npub *string
 
 // GetCachedNIP05 retrieves a cached NIP-05 lookup
 func (db *PostgreSQL) GetCachedNIP05(ctx context.Context, email string) (*NIP05CacheEntry, error) {
-	db.logger.Debug("Getting cached NIP-05", zap.String("email", email))
+	db.logger.Debug("Getting cached NIP-05")
 
 	query := `
 		SELECT id, email, npub, cached_at, expires_at, valid
@@ -1975,7 +1972,7 @@ func (db *PostgreSQL) GetAddressByPubkey(ctx context.Context, pubkey string) (*A
 
 // GetAddressByEmail retrieves an address by email (username@domain)
 func (db *PostgreSQL) GetAddressByEmail(ctx context.Context, email string) (*Address, error) {
-	db.logger.Debug("Getting address by email", zap.String("email", email))
+	db.logger.Debug("Getting address by email")
 
 	// Parse email into username and domain
 	parts := strings.SplitN(strings.ToLower(email), "@", 2)
@@ -2013,7 +2010,6 @@ func (db *PostgreSQL) GetAddressByEmail(ctx context.Context, email string) (*Add
 // UsernameExists checks if a username is already taken for a given domain
 func (db *PostgreSQL) UsernameExists(ctx context.Context, username, domain string) (bool, error) {
 	db.logger.Debug("Checking username existence",
-		zap.String("username", username),
 		zap.String("domain", domain))
 
 	query := `SELECT EXISTS(SELECT 1 FROM addresses WHERE username = $1 AND domain = $2)`
