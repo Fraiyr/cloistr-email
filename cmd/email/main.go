@@ -112,7 +112,7 @@ func main() {
 	logger.Info("Signer session fallback enabled", zap.String("signer_url", cfg.SignerURL))
 	// Option D: signer-as-bunker bootstrap relay.
 	authHandler.WithNostrConnectRelay(cfg.NostrConnectRelay)
-	logger.Info("NostrConnect relay configured", zap.String("relay", cfg.NostrConnectRelay))
+	logger.Info("NostrConnect relay configured", zap.String("relay_url", cfg.NostrConnectRelay))
 
 	// Initialize relay preferences client (cloistr-common integration)
 	relayClient, err := relays.NewClient(logger)
