@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -842,7 +843,7 @@ func (h *Handler) GetRelayPrefs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate pubkey format (64 hex chars)
-	if len(pubkey) != 64 {
+	if _, err := hex.DecodeString(pubkey); err != nil || len(pubkey) != 64 {
 		errors.BadRequest("INVALID_PUBKEY", "invalid pubkey format: expected 64 hex characters").WriteResponse(w)
 		return
 	}
