@@ -244,7 +244,11 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 		})
 	}
 
-	t.logger.Info("Email sent successfully via SMTP",
+	said := "Email sent to everybody via SMTP"
+	if len(missed) > 0 {
+		said = "Email sent via SMTP, but not surely to everybody"
+	}
+	t.logger.Info(said,
 		zap.String("message_id", msg.MessageID),
 		zap.Int("recipient_count", len(allRecipients)),
 		zap.Int("not_delivered", len(allRecipients)-delivered-unknown),

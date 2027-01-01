@@ -138,10 +138,11 @@ func main() {
 	addressStore := storage.NewAddressStoreAdapter(db, identity.Domain, logger)
 	identitySvc := identity.NewService(addressStore, nip05Resolver, logger)
 
-	// Enable cloistr-me as the authoritative cross-check for sender address
-	// ownership. Opt-in via CLOISTR_ME_SECRET: when unset, verification is
-	// skipped (the client fails open) and ValidateSender trusts the local
-	// addresses table only. When set, sends are verified against cloistr-me.
+	// Who may send as which address is read from cloistr-me's own table, in the
+	// database both services use, for every message: there is no copy that could
+	// be out of date. CLOISTR_ME_SECRET adds a second question to cloistr-me's
+	// API. It reads the same table and knows only the main domain, so it makes
+	// nothing safer and can refuse a valid address at another domain.
 	if cfg.CloistrMeSecret != "" {
 		identitySvc = identitySvc.WithVerifier(
 			identity.NewCloistrMeClient(cfg.CloistrMeURL, cfg.CloistrMeSecret, logger),
@@ -149,7 +150,7 @@ func main() {
 		logger.Info("cloistr-me sender address verification enabled",
 			zap.String("cloistr_me_url", cfg.CloistrMeURL))
 	} else {
-		logger.Warn("CLOISTR_ME_SECRET not set — sender address ownership verification disabled (local addresses table only)")
+		logger.Info("Sender addresses are checked for every message against the live address table shared with cloistr-me")
 	}
 
 	// EmailEncryptor performs server-side NIP-44 using the user's bunker

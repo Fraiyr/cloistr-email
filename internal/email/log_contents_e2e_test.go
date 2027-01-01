@@ -185,7 +185,7 @@ func TestNoLineHoldsPersonalContent(t *testing.T) {
 	}
 
 	got := log.String()
-	for _, must := range []string{"Message received", "Stored inbound email", "Email sent successfully via SMTP", `"not_delivered":1`, pub[:8]} {
+	for _, must := range []string{"Message received", "Stored inbound email", "Email sent via SMTP, but not surely to everybody", `"not_delivered":1`, pub[:8]} {
 		if !strings.Contains(got, must) {
 			t.Errorf("the log lacks %q, so this test does not see what it should", must)
 		}
