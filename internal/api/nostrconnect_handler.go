@@ -47,8 +47,7 @@ func (h *Handler) InitNostrConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.logger.Info("NostrConnect bootstrap initiated",
-		zap.String("user_pubkey", userPubkey[:min16(userPubkey)]+"..."),
-		zap.String("nonce", nonce))
+		zap.String("user_pubkey", userPubkey[:min16(userPubkey)]+"..."))
 
 	h.respondJSON(w, http.StatusOK, nostrConnectInitResponse{
 		NostrConnectURI: uri,

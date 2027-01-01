@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 )
 
 // NotDelivered is one recipient a message did not reach.
@@ -31,6 +33,18 @@ func (e *DeliveryError) Error() string {
 		parts[i] = fmt.Sprintf("%s: %v", r.Address, r.Err)
 	}
 	return "not delivered to " + strings.Join(parts, "; ")
+}
+
+// LogText says how many were not reached and why, without who it was or the
+// other server's words.
+func (e *DeliveryError) LogText() string {
+	var why []string
+	for _, r := range e.Recipients {
+		if text := logsafe.Error(r.Err); !slices.Contains(why, text) {
+			why = append(why, text)
+		}
+	}
+	return fmt.Sprintf("not delivered to %d recipients: %s", len(e.Recipients), strings.Join(why, "; "))
 }
 
 var (
@@ -141,7 +155,7 @@ func submitData(client *smtp.Client, message []byte) error {
 	case errors.As(err, &answer) && answer.Code >= 200 && answer.Code < 300:
 		// Accepted, with another code than 250.
 	default:
-		return fmt.Errorf("%w: %v", ErrNotKnown, err)
+		return fmt.Errorf("%w: %w", ErrNotKnown, logsafe.Opaque(err))
 	}
 	_ = client.Quit()
 	return nil

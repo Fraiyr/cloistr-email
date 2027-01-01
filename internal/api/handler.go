@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/ratelimit"
 	"github.com/nbd-wtf/go-nostr/nip19"
 	"io"
@@ -302,7 +303,7 @@ func (h *Handler) DiscoverKey(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// Not found, as far as the caller can act on it; the send path
 			// resolves again and refuses a key it cannot confirm.
-			h.logger.Warn("key discovery failed", zap.String("email", email), zap.Error(err))
+			h.logger.Warn("key discovery failed", zap.String("domain", logsafe.Domain(email)), zap.Error(err))
 		} else if rec != nil && rec.Npub != "" {
 			resp.Found = true
 			resp.Pubkey = strings.ToLower(rec.Npub)

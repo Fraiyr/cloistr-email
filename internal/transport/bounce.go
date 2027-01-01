@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"go.uber.org/zap"
 )
 
@@ -118,7 +119,7 @@ func (h *BounceHandler) RecordOutboundFailure(ctx context.Context, messageID, se
 
 	h.logger.Debug("Recording outbound failure as bounce",
 		zap.String("message_id", messageID),
-		zap.Strings("recipients", recipients),
+		zap.Int("recipients", len(recipients)),
 		zap.String("bounce_type", string(bounceType)))
 
 	// Record a bounce for each recipient
@@ -137,7 +138,7 @@ func (h *BounceHandler) RecordOutboundFailure(ctx context.Context, messageID, se
 		if h.db != nil {
 			if storeErr := h.storeBounce(ctx, bounce); storeErr != nil {
 				h.logger.Error("Failed to store outbound failure bounce",
-					zap.String("recipient", recipient),
+					zap.String("recipient_domain", logsafe.Domain(recipient)),
 					zap.Error(storeErr))
 			}
 		}
@@ -278,14 +279,14 @@ func (h *BounceHandler) attributeSender(ctx context.Context, info *BounceInfo) {
 	if err != nil {
 		h.logger.Warn("Failed to attribute bounce to a sender",
 			zap.String("message_id", info.OriginalMessageID),
-			zap.String("recipient", info.OriginalRecipient),
+			zap.String("recipient_domain", logsafe.Domain(info.OriginalRecipient)),
 			zap.Error(err))
 		return
 	}
 	if pubkey == "" {
 		h.logger.Debug("Bounce could not be attributed to a sender",
 			zap.String("message_id", info.OriginalMessageID),
-			zap.String("recipient", info.OriginalRecipient))
+			zap.String("recipient_domain", logsafe.Domain(info.OriginalRecipient)))
 		return
 	}
 
@@ -336,8 +337,7 @@ func (h *BounceHandler) IsBounce(from string, data []byte) bool {
 // ProcessBounce processes a bounce message
 func (h *BounceHandler) ProcessBounce(ctx context.Context, from string, to []string, data []byte) error {
 	h.logger.Debug("Processing bounce message",
-		zap.String("from", from),
-		zap.Strings("to", to))
+		zap.Int("recipients", len(to)))
 
 	// Parse the bounce message
 	bounceInfo, err := h.parseBounce(data)
@@ -378,8 +378,7 @@ func (h *BounceHandler) ProcessBounce(ctx context.Context, from string, to []str
 
 	h.logger.Info("Bounce processed",
 		zap.String("type", string(bounceInfo.Type)),
-		zap.String("recipient", bounceInfo.OriginalRecipient),
-		zap.String("reason", bounceInfo.Reason))
+		zap.String("recipient_domain", logsafe.Domain(bounceInfo.OriginalRecipient)))
 
 	return nil
 }

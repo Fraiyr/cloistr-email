@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/signing"
 	"go.uber.org/zap"
@@ -154,7 +155,6 @@ func (t *SMTPTransport) Type() TransportType {
 // Send delivers a message via SMTP
 func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult, error) {
 	t.logger.Debug("Sending email via SMTP",
-		zap.String("from", msg.FromAddress),
 		zap.Int("recipients", len(msg.ToAddresses)+len(msg.CCAddresses)+len(msg.BCCAddresses)))
 
 	result := &DeliveryResult{
@@ -386,7 +386,7 @@ func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) (
 		}
 		encryptedBody, err := t.encryptor.EncryptEmailBody(ctx, msg.SenderPubkey, pubkey, msg.Body)
 		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrServerEncryption, err)
+			return nil, "", fmt.Errorf("%w: %w", ErrServerEncryption, logsafe.Opaque(err))
 		}
 		body = encryptedBody
 		isEncrypted = true
@@ -862,10 +862,8 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain string, encrypt
 				zap.Error(err))
 			continue
 		}
-		t.logger.Info("Direct delivery successful",
-			zap.String("mx", host),
-			zap.String("domain", domain),
-			zap.Int("recipients", len(to)))
+		// Without the domain: one person's own domain names them.
+		t.logger.Info("Direct delivery successful", zap.Int("recipients", len(to)))
 	}
 	return append(missed, open...)
 }
@@ -935,7 +933,7 @@ func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, rule hostRu
 
 	result, err := startTLS(client, host, rule)
 	if errors.Is(err, errTLS) && !rule.verified && !rule.noFallback {
-		t.logger.Info("Encrypting failed, sending without", zap.String("mx", host), zap.Error(err))
+		t.logger.Debug("Encrypting failed, sending without", zap.String("mx", host), zap.Error(err))
 		_ = client.Close()
 		plain, err := t.connect(ctx, addr, host, rule.ours)
 		if err != nil {

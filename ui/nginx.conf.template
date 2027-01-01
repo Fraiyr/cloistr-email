@@ -1,8 +1,23 @@
 # Rendered by the nginx-unprivileged image's envsubst step at container start
 # into /etc/nginx/conf.d/default.conf. Only ${CLOISTR_*} names are substituted
 # (NGINX_ENVSUBST_FILTER in the Dockerfile); nginx's own $variables pass through.
+
+# What is logged of a request: which part of the site, and the answer. Not the
+# address asked for, the page before it, the browser or the visitor's address:
+# they can hold searches, e-mail addresses and ids. The API logs its own routes.
+map $uri $log_route {
+    default      page;
+    ~^/api(/|$)  api;
+    ~^/assets/   assets;
+}
+log_format less '$time_iso8601 $request_method $log_route $status $request_time';
+
 server {
     listen 8080;
+    access_log /var/log/nginx/access.log less;
+    # Its ordinary errors quote the whole request. A failed request shows up
+    # above by its status.
+    error_log /var/log/nginx/error.log crit;
     root /usr/share/nginx/html;
     index index.html;
 

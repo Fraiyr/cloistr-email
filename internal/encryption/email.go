@@ -75,8 +75,8 @@ type EncryptedEmail struct {
 // EncryptEmailBody encrypts an email body for a recipient
 func (e *EmailEncryptor) EncryptEmailBody(ctx context.Context, senderPubkey, recipientPubkey, plaintext string) (string, error) {
 	e.logger.Debug("Encrypting email body",
-		zap.String("sender", truncatePubkey(senderPubkey)),
-		zap.String("recipient", truncatePubkey(recipientPubkey)))
+		zap.String("sender_pubkey", truncatePubkey(senderPubkey)),
+		zap.String("recipient_pubkey", truncatePubkey(recipientPubkey)))
 
 	// Encrypt using NIP-44 via the bunker
 	ciphertext, err := e.encryptor.EncryptContent(ctx, senderPubkey, recipientPubkey, plaintext)
@@ -90,8 +90,8 @@ func (e *EmailEncryptor) EncryptEmailBody(ctx context.Context, senderPubkey, rec
 // DecryptEmailBody decrypts an email body from a sender
 func (e *EmailEncryptor) DecryptEmailBody(ctx context.Context, recipientPubkey, senderPubkey, ciphertext string) (string, error) {
 	e.logger.Debug("Decrypting email body",
-		zap.String("recipient", truncatePubkey(recipientPubkey)),
-		zap.String("sender", truncatePubkey(senderPubkey)))
+		zap.String("recipient_pubkey", truncatePubkey(recipientPubkey)),
+		zap.String("sender_pubkey", truncatePubkey(senderPubkey)))
 
 	// Decrypt using NIP-44 via the bunker
 	plaintext, err := e.encryptor.DecryptContent(ctx, recipientPubkey, senderPubkey, ciphertext)

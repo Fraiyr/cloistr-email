@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"go.uber.org/zap"
 )
 
@@ -130,10 +131,8 @@ func (h *FBLHandler) ProcessComplaint(ctx context.Context, data []byte) error {
 	}
 
 	h.logger.Warn("Spam complaint received",
-		zap.String("feedback_type", info.FeedbackType),
-		zap.String("recipient", info.OriginalRecipient),
-		zap.String("sender_pubkey", info.SenderPubkey),
-		zap.String("reporting_mta", info.ReportingMTA))
+		zap.String("recipient_domain", logsafe.Domain(info.OriginalRecipient)),
+		zap.String("sender_pubkey", info.SenderPubkey))
 
 	return nil
 }
@@ -177,8 +176,7 @@ func (h *FBLHandler) parseComplaint(data []byte) (*ComplaintInfo, error) {
 	// envelope sender, which still narrows attribution to one of our domains.
 	if info.OriginalRecipient == "" {
 		if m := originalMailFrom.FindSubmatch(body); m != nil {
-			h.logger.Debug("Feedback report redacted the recipient",
-				zap.String("original_mail_from", stripAddressType(string(m[1]))))
+			h.logger.Debug("Feedback report redacted the recipient")
 		}
 	}
 
@@ -204,14 +202,14 @@ func (h *FBLHandler) attributeSender(ctx context.Context, info *ComplaintInfo) {
 	if err != nil {
 		h.logger.Warn("Failed to attribute complaint to a sender",
 			zap.String("message_id", info.OriginalMessageID),
-			zap.String("recipient", info.OriginalRecipient),
+			zap.String("recipient_domain", logsafe.Domain(info.OriginalRecipient)),
 			zap.Error(err))
 		return
 	}
 	if pubkey == "" {
 		h.logger.Warn("Complaint could not be attributed to a sender",
 			zap.String("message_id", info.OriginalMessageID),
-			zap.String("recipient", info.OriginalRecipient))
+			zap.String("recipient_domain", logsafe.Domain(info.OriginalRecipient)))
 		return
 	}
 

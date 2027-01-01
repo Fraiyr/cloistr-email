@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"github.com/google/uuid"
 	"slices"
 	"strings"
@@ -262,7 +263,6 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	}
 
 	s.logger.Debug("Sender validated",
-		zap.String("email", senderAddr.Email),
 		zap.String("npub", req.SenderNpub[:16]+"..."))
 
 	// 1b. Abuse controls: tier send-rights (anonymous = receive-only), account
@@ -1513,7 +1513,7 @@ var ErrClientAttachmentNotEncrypted = errors.New("client-side encryption require
 func checkClientAttachmentsEncrypted(atts []AttachmentInput) error {
 	for _, a := range atts {
 		if !encryption.IsEncryptedAttachment(a.Data) {
-			return fmt.Errorf("%w: %s", ErrClientAttachmentNotEncrypted, a.Filename)
+			return fmt.Errorf("%w: %w", ErrClientAttachmentNotEncrypted, logsafe.Foreign(a.Filename))
 		}
 	}
 	return nil
@@ -1672,7 +1672,7 @@ func checkClientUploadAuth(senderPubkey string, atts []AttachmentInput, now time
 			continue
 		}
 		if err := blossom.ValidateUploadAuth(a.UploadAuth, senderPubkey, blossom.BlobHash(a.Data), now); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUploadAuth, a.Filename, err)
+			return fmt.Errorf("%w: %w: %w", ErrInvalidUploadAuth, logsafe.Foreign(a.Filename), logsafe.Opaque(err))
 		}
 	}
 	return nil
@@ -1727,7 +1727,7 @@ func (s *Service) attachmentBlob(ctx context.Context, senderNpub string, mode en
 		// this re-check keeps a plaintext file off Blossom if a future caller
 		// skips Send.
 		if !encryption.IsEncryptedAttachment(att.Data) {
-			return nil, "", fmt.Errorf("%w: %s", ErrClientAttachmentNotEncrypted, att.Filename)
+			return nil, "", fmt.Errorf("%w: %w", ErrClientAttachmentNotEncrypted, logsafe.Foreign(att.Filename))
 		}
 		return att.Data, "", nil
 	case encryption.ModeServerSide:

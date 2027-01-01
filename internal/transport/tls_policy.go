@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 )
 
 // hostRule says what a connection to another mail server must be.
@@ -61,9 +62,9 @@ func startTLS(client *smtp.Client, host string, rule hostRule) (result string, e
 	}
 	if err := client.StartTLS(config); err != nil {
 		if rule.verified {
-			return "refused", fmt.Errorf("%w: %v", errTLSPolicy, err)
+			return "refused", fmt.Errorf("%w: %w", errTLSPolicy, logsafe.Opaque(err))
 		}
-		return "refused", fmt.Errorf("%w: %v", errTLS, err)
+		return "refused", fmt.Errorf("%w: %w", errTLS, logsafe.Opaque(err))
 	}
 	if unverified != nil {
 		return "unverified", nil
@@ -189,7 +190,7 @@ func (c *stsCache) policyFor(ctx context.Context, domain string) *stsPolicy {
 	case err == nil && id != "":
 		policy, maxAge, err := c.download(ctx, domain)
 		if err != nil {
-			c.logger.Info("A mail encryption policy could not be fetched", zap.String("domain", domain), zap.Error(err))
+			c.logger.Debug("A mail encryption policy could not be fetched", zap.String("domain", domain), zap.Error(err))
 			if valid {
 				next = old
 				next.asked = now

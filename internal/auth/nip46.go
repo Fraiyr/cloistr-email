@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip04"
 	"github.com/nbd-wtf/go-nostr/nip44"
@@ -426,7 +427,7 @@ func (h *NIP46Handler) SignEvent(ctx context.Context, userPubkey string, event *
 			}
 
 			if response.Error != "" {
-				return fmt.Errorf("bunker error: %s", response.Error)
+				return fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
 			}
 
 			// Parse the signed event
@@ -530,7 +531,7 @@ func (h *NIP46Handler) EncryptContent(ctx context.Context, userPubkey string, re
 
 			if response.ID == requestID {
 				if response.Error != "" {
-					return "", fmt.Errorf("bunker error: %s", response.Error)
+					return "", fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
 				}
 				return response.Result, nil
 			}
@@ -621,7 +622,7 @@ func (h *NIP46Handler) DecryptContent(ctx context.Context, userPubkey string, se
 
 			if response.ID == requestID {
 				if response.Error != "" {
-					return "", fmt.Errorf("bunker error: %s", response.Error)
+					return "", fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
 				}
 				return response.Result, nil
 			}
@@ -742,7 +743,6 @@ func (h *NIP46Handler) awaitNostrConnectACK(
 ) {
 	logger := h.logger.With(
 		zap.String("user_pubkey", userPubkey[:min(16, len(userPubkey))]+"..."),
-		zap.String("nonce", nonce),
 	)
 
 	relay, err := nostr.RelayConnect(ctx, relayURL)
