@@ -529,7 +529,7 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	s.logger.Info("Email send completed",
 		zap.Bool("success", result.Success),
 		zap.String("message_id", result.MessageID),
-		zap.Int("recipients", len(result.Recipients)))
+		zap.Int("recipient_count", len(result.Recipients)))
 
 	return result, nil
 }

@@ -270,7 +270,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("Email sent via v2 endpoint",
 		zap.Bool("success", result.Success),
 		zap.String("message_id", result.MessageID),
-		zap.Int("recipients", len(req.To)))
+		zap.Int("recipient_count", len(req.To)))
 
 	if !result.Success {
 		release()

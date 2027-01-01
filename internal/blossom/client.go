@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,13 @@ var ErrBlobTooLarge = fmt.Errorf("blossom: blob exceeds %d bytes", maxBlobSize)
 type StatusError struct {
 	Code   int
 	Reason string
+	// RetryAfter is how long the server asked to be left alone, 0 if it did not say.
+	RetryAfter time.Duration
+}
+
+// busy reports whether the server asks to be tried again later.
+func (e *StatusError) busy() bool {
+	return e.Code == http.StatusTooManyRequests || e.Code == http.StatusServiceUnavailable
 }
 
 func (e *StatusError) Error() string {
@@ -109,9 +117,57 @@ func NewClient(signer AuthSigner, logger *zap.Logger, opts ...Option) *Client {
 	return c
 }
 
+// uploadTries is how often an upload is tried while the servers are busy.
+const uploadTries = 3
+
+// maxUploadWait is the longest wait between two tries. Somebody is waiting: a
+// person who pressed Send, or a mail server that tries again by itself.
+const maxUploadWait = 10 * time.Second
+
+// waitForServer waits until a busy server may be asked again. It reports false
+// when err is not about being busy, or the wait does not fit into the time
+// left: then the answer is better given at once. try counts from 1.
+func waitForServer(ctx context.Context, err error, try int) bool {
+	var status *StatusError
+	if try >= uploadTries || !errors.As(err, &status) || !status.busy() {
+		return false
+	}
+	wait := status.RetryAfter
+	if wait == 0 {
+		wait = time.Duration(try) * time.Second
+	}
+	if wait > maxUploadWait {
+		return false
+	}
+	// Half of what is left stays for the upload itself.
+	if deadline, ok := ctx.Deadline(); ok && wait > time.Until(deadline)/2 {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// retryAfter reads a Retry-After header: seconds or a date.
+func retryAfter(h string) time.Duration {
+	if s, err := strconv.ParseUint(h, 10, 31); err == nil {
+		return time.Duration(s) * time.Second
+	}
+	if at, err := http.ParseTime(h); err == nil {
+		return max(time.Until(at), 0)
+	}
+	return 0
+}
+
 // Upload stores data on up to redundancy servers (in priority order) and
 // returns a descriptor of the content-addressed blob. It succeeds if at least
 // one server accepts the blob; the error is returned only if all attempts fail.
+// While every server is busy it waits as they ask and tries again.
 func (c *Client) Upload(ctx context.Context, data []byte, contentType string, servers []Server, redundancy int) (*BlobDescriptor, error) {
 	if len(servers) == 0 {
 		return nil, ErrNoServers
@@ -132,16 +188,21 @@ func (c *Client) Upload(ctx context.Context, data []byte, contentType string, se
 
 	desc := &BlobDescriptor{SHA256: hash, Size: int64(len(data)), Type: contentType}
 	var lastErr error
-	for _, srv := range sortedServers(servers) {
-		if len(desc.Servers) >= redundancy {
+	for try := 1; ; try++ {
+		for _, srv := range sortedServers(servers) {
+			if len(desc.Servers) >= redundancy {
+				break
+			}
+			if err := c.uploadTo(ctx, srv.URL, data, contentType, header); err != nil {
+				c.logger.Warn("blossom upload failed", zap.String("server", srv.URL), zap.Int("attempt", try), zap.Error(err))
+				lastErr = err
+				continue
+			}
+			desc.Servers = append(desc.Servers, normalizeURL(srv.URL))
+		}
+		if len(desc.Servers) > 0 || !waitForServer(ctx, lastErr, try) {
 			break
 		}
-		if err := c.uploadTo(ctx, srv.URL, data, contentType, header); err != nil {
-			c.logger.Warn("blossom upload failed", zap.String("server", srv.URL), zap.Error(err))
-			lastErr = err
-			continue
-		}
-		desc.Servers = append(desc.Servers, normalizeURL(srv.URL))
 	}
 
 	if len(desc.Servers) == 0 {
@@ -166,7 +227,7 @@ func (c *Client) uploadTo(ctx context.Context, server string, data []byte, conte
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return &StatusError{Code: resp.StatusCode, Reason: readReason(resp)}
+		return &StatusError{Code: resp.StatusCode, Reason: readReason(resp), RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	return nil
 }

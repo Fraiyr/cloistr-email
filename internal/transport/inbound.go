@@ -500,7 +500,7 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 
 // Data implements smtp.Session - handles DATA command
 func (s *smtpSession) Data(r io.Reader) error {
-	s.logger.Debug("DATA", zap.Int("recipients", len(s.to)))
+	s.logger.Debug("DATA", zap.Int("recipient_count", len(s.to)))
 
 	// Check rate limits for message
 	if s.backend.server.rateLimiter != nil {
@@ -588,7 +588,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	}
 
 	s.logger.Info("Message received",
-		zap.Int("recipients", len(s.to)),
+		zap.Int("recipient_count", len(s.to)),
 		zap.Int64("size", n),
 		zap.String("spf", s.spfResultString()),
 		zap.String("dkim", dkimResultString(dkimResult)))
@@ -616,7 +616,7 @@ func (s *smtpSession) handOver(dkimResult *DKIMVerificationResult, data []byte) 
 	err := s.backend.server.handler.HandleMessage(ctx, s.from, s.to, data)
 	if err != nil {
 		s.logger.Error("Failed to handle message",
-			zap.Int("recipients", len(s.to)),
+			zap.Int("recipient_count", len(s.to)),
 			zap.Error(err))
 		if !isPermanentError(err) {
 			return tempFail // retried, so not recorded as a bounce yet

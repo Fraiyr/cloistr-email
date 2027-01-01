@@ -175,7 +175,7 @@ func (q *OutboundQueue) Enqueue(ctx context.Context, msg *QueuedMessage) error {
 		return fmt.Errorf("failed to enqueue message: %w", err)
 	}
 	q.logger.Info("Some recipients will be tried again later",
-		zap.String("message_id", msg.MessageID), zap.Int("recipients", len(msg.To)))
+		zap.String("message_id", msg.MessageID), zap.Int("recipient_count", len(msg.To)))
 	return nil
 }
 

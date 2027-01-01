@@ -854,7 +854,8 @@ func (h *Handler) GetRelayPrefs(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("Failed to get relay preferences",
 			zap.String("pubkey", pubkey[:16]+"..."),
 			zap.Error(err))
-		errors.InternalError("INTERNAL_ERROR", "failed to get relay preferences").WriteResponse(w)
+		// Not "this user has none": the sources could not be asked.
+		errors.ServiceUnavailable("SERVICE_UNAVAILABLE", "relay preferences cannot be read right now", 30).WriteResponse(w)
 		return
 	}
 

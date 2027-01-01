@@ -314,7 +314,7 @@ export default function ConversationPage() {
                       <button
                         onClick={() => handleDecrypt(msg)}
                         disabled={!hasNip44 || decrypting[msg.id]}
-                        className="min-h-[44px] px-4 py-2 bg-cloistr-warning text-white rounded-lg disabled:opacity-50 transition text-sm"
+                        className="min-h-[44px] px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover disabled:opacity-50 transition text-sm"
                       >
                         {decrypting[msg.id] ? 'Decrypting…' : !hasNip44 ? 'Your signer cannot decrypt' : 'Decrypt message'}
                       </button>
