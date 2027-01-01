@@ -47,6 +47,9 @@ func TestAMessageThatHasToWait(t *testing.T) {
 		}
 	}
 
+	// Stopping the queue may close the test's one connection: the next needs this too.
+	exec(`DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || quote_ident(current_database()) || ' SET search_path = email, public'; END $$`)
+
 	if w := send(`"busy@example.org"`); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "Try again in about 15 minutes") {
 		t.Fatalf("without a queue: %d %s", w.Code, w.Body)
 	}

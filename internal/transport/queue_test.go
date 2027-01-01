@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"go.uber.org/zap"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
@@ -355,6 +357,121 @@ func TestQueueForgets(t *testing.T) {
 	b.run(func() bool { return left() == 0 })
 	if a.has() != "" {
 		t.Error("sent for a deleted mailbox")
+	}
+}
+
+// A hold that comes while a message is being tried takes effect after it.
+func TestQueueHoldsWhatIsBeingTried(t *testing.T) {
+	b := newQueueBench(t)
+	for _, release := range []bool{false, true} {
+		b.put(bob)
+		m, err := b.dequeue(t.Context())
+		if err != nil || m == nil {
+			t.Fatal(m, err)
+		}
+		if n, err := b.HoldForSender(t.Context(), queueUser); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+		want := "held"
+		if release {
+			want = "waiting"
+			if n, err := b.ReleaseForSender(t.Context(), queueUser); n != 1 || err != nil {
+				t.Fatal(n, err)
+			}
+		}
+		if err := b.finish(t.Context(), m, notDelivered(m.To, errors.New("connection refused"))); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.row(); got != want+` ["bob@a.test"] 20` {
+			t.Errorf("released %v: %s", release, got)
+		}
+		if _, err := b.db.Exec("DELETE FROM outbound_queue"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Somebody writing to silent servers does not hold up the others.
+func TestQueueLeavesRoomForOthers(t *testing.T) {
+	b := newQueueBench(t)
+	b.server("a.test", "silent")
+	for range 3 * queueWorkers {
+		b.put(bob)
+	}
+	if _, err := b.db.Exec("INSERT INTO mailboxes VALUES ('bb22')"); err != nil {
+		t.Fatal(err)
+	}
+	other := b.server("b.test", "ok")
+	m := &QueuedMessage{MessageID: "m2@cloistr.xyz", From: "you@cloistr.xyz", To: []string{"eve@b.test"}, Raw: []byte("x"), QueueMetadata: QueueMetadata{SenderPubkey: "bb22"}}
+	if err := b.Enqueue(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	b.set("next_attempt = CASE WHEN message_id = 'm2@cloistr.xyz' THEN NOW() ELSE NOW() - INTERVAL '1 hour' END")
+	busy := 0
+	b.run(func() bool {
+		var n int
+		if err := b.db.QueryRow("SELECT COUNT(*) FROM outbound_queue WHERE status = 'processing' AND message_id = 'm1@cloistr.xyz'").Scan(&n); err != nil {
+			t.Error(err)
+		}
+		busy = max(busy, n)
+		return other.has() != "" && busy >= perSender
+	})
+	if busy != perSender {
+		t.Errorf("%d attempts at a time for one sender", busy)
+	}
+}
+
+// Also when many workers choose at the same moment.
+func TestQueueLimitHoldsInARace(t *testing.T) {
+	b := newQueueBench(t)
+	for range 3 * queueWorkers {
+		b.put(bob)
+	}
+	for round := range 20 {
+		b.set("status = 'waiting', next_attempt = NOW()")
+		var wg sync.WaitGroup
+		var taken atomic.Int32
+		start := make(chan struct{})
+		for range 2 * queueWorkers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if m, err := b.dequeue(t.Context()); err != nil {
+					t.Error(err)
+				} else if m != nil {
+					taken.Add(1)
+				}
+			}()
+		}
+		close(start)
+		if wg.Wait(); taken.Load() != perSender {
+			t.Fatalf("round %d: %d at a time", round, taken.Load())
+		}
+	}
+}
+
+// The row was written but the answer lost: still one row, and no error.
+func TestEnqueueSurvivesALostAnswer(t *testing.T) {
+	b := newQueueBench(t)
+	if err := b.Enqueue(t.Context(), b.put(bob)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := b.db.QueryRow("SELECT COUNT(*) FROM outbound_queue").Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d rows, %v", n, err)
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	mock.ExpectExec("INSERT INTO outbound_queue").WillReturnError(errors.New("connection lost"))
+	mock.ExpectExec("INSERT INTO outbound_queue").WillReturnResult(sqlmock.NewResult(0, 0))
+	m := &QueuedMessage{To: []string{bob}, Raw: []byte("x"), QueueMetadata: QueueMetadata{SenderPubkey: queueUser}}
+	if err := NewOutboundQueue(db, zap.NewNop()).Enqueue(t.Context(), m); err != nil {
+		t.Errorf("the sender would be told to send it again: %v", err)
 	}
 }
 

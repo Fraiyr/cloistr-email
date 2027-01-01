@@ -38,7 +38,10 @@ const (
 	drainTime = 10 * time.Second
 
 	queueWorkers = 4
-	queuePoll    = 30 * time.Second
+	// perSender is how many of one sender's messages are tried at a time, on all
+	// servers together: whoever writes to a slow server waits alone.
+	perSender = 2
+	queuePoll = 30 * time.Second
 )
 
 // retryDelays are the waits after the first, second, ... attempt. The last one
@@ -147,7 +150,9 @@ func (q *OutboundQueue) Enqueue(ctx context.Context, msg *QueuedMessage) error {
 	if len(msg.To) == 0 || len(msg.Raw) == 0 || msg.SenderPubkey == "" {
 		return errors.New("a queued message needs recipients, its text and its sender")
 	}
-	msg.ID = uuid.NewString()
+	if msg.ID == "" {
+		msg.ID = uuid.NewString()
+	}
 	to, err := json.Marshal(msg.To)
 	if err != nil {
 		return fmt.Errorf("failed to encode recipients: %w", err)
@@ -156,17 +161,34 @@ func (q *OutboundQueue) Enqueue(ctx context.Context, msg *QueuedMessage) error {
 	if err != nil {
 		return fmt.Errorf("failed to encode metadata: %w", err)
 	}
-	// Times come from the database alone: the columns have no time zone.
-	_, err = q.db.ExecContext(ctx, `
-		INSERT INTO outbound_queue (id, message_id, sender, recipients, raw_message, status, attempts, last_attempt, next_attempt, created_at, metadata)
-		VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW() + $7 * INTERVAL '1 second', NOW(), $8)`,
-		msg.ID, msg.MessageID, msg.From, to, msg.Raw, QueueStatusWaiting, retryDelays[0].Seconds(), metadata)
+	// When only the answer is lost, the row may be there, and the sender must not
+	// be told to send the message again. So this is repeated, for the same row.
+	for try := range 3 {
+		if try > 0 {
+			time.Sleep(time.Second)
+		}
+		if err = q.insert(ctx, msg, to, metadata); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("failed to enqueue message: %w", err)
 	}
 	q.logger.Info("Some recipients will be tried again later",
 		zap.String("message_id", msg.MessageID), zap.Int("recipients", len(msg.To)))
 	return nil
+}
+
+func (q *OutboundQueue) insert(ctx context.Context, msg *QueuedMessage, to, metadata []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	// Times come from the database alone: the columns have no time zone.
+	_, err := q.db.ExecContext(ctx, `
+		INSERT INTO outbound_queue (id, message_id, sender, recipients, raw_message, status, attempts, last_attempt, next_attempt, created_at, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW() + $7 * INTERVAL '1 second', NOW(), $8)
+		ON CONFLICT (id) DO NOTHING`,
+		msg.ID, msg.MessageID, msg.From, to, msg.Raw, QueueStatusWaiting, retryDelays[0].Seconds(), metadata)
+	return err
 }
 
 const queueColumns = `id, message_id, sender, recipients, raw_message, status, attempts, created_at::timestamptz, metadata`
@@ -189,19 +211,35 @@ func scanQueued(scan func(...any) error) (*QueuedMessage, error) {
 // dequeue takes the next message that is due, for one attempt, or returns nil.
 // Nothing is sent for a mailbox that is gone.
 func (q *OutboundQueue) dequeue(ctx context.Context) (*QueuedMessage, error) {
-	return q.take(ctx, `
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// One at a time, or two workers would not see each other's choice and go
+	// over perSender.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('outbound_queue')::bigint)`); err != nil {
+		return nil, err
+	}
+	m, err := take(ctx, tx, `
 		UPDATE outbound_queue SET status = 'processing', last_attempt = NOW(), attempts = attempts + 1
 		WHERE id = (
 			SELECT id FROM outbound_queue q
 			WHERE status = 'waiting' AND next_attempt <= NOW()
 			  AND EXISTS (SELECT 1 FROM mailboxes m WHERE m.pubkey = q.metadata->>'sender_pubkey' AND m.deleted_at IS NULL)
+			  AND (SELECT COUNT(*) FROM outbound_queue p WHERE p.status = 'processing'
+			       AND p.metadata->>'sender_pubkey' = q.metadata->>'sender_pubkey') < $1
 			ORDER BY next_attempt LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING `+queueColumns)
+		RETURNING `+queueColumns, perSender)
+	if err != nil {
+		return nil, err
+	}
+	return m, tx.Commit()
 }
 
 // takeLost takes a message whose attempt was cut off with its server.
 func (q *OutboundQueue) takeLost(ctx context.Context) (*QueuedMessage, error) {
-	return q.take(ctx, `
+	return take(ctx, q.db, `
 		UPDATE outbound_queue SET last_attempt = NOW()
 		WHERE id = (
 			SELECT id FROM outbound_queue
@@ -210,8 +248,12 @@ func (q *OutboundQueue) takeLost(ctx context.Context) (*QueuedMessage, error) {
 		RETURNING `+queueColumns, attemptLost.Seconds())
 }
 
-func (q *OutboundQueue) take(ctx context.Context, query string, args ...any) (*QueuedMessage, error) {
-	m, err := scanQueued(q.db.QueryRowContext(ctx, query, args...).Scan)
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func take(ctx context.Context, db rowQuerier, query string, args ...any) (*QueuedMessage, error) {
+	m, err := scanQueued(db.QueryRowContext(ctx, query, args...).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -258,7 +300,7 @@ func (q *OutboundQueue) finish(ctx context.Context, m *QueuedMessage, missed []N
 	}
 	if _, err := q.db.ExecContext(ctx, `
 		UPDATE outbound_queue
-		SET status = $2::text, recipients = $3, metadata = $4, next_attempt = NOW() + $5 * INTERVAL '1 second',
+		SET status = CASE WHEN $2::text = 'waiting' AND metadata->'hold' IS NOT NULL THEN 'held' ELSE $2::text END, recipients = $3, metadata = $4, next_attempt = NOW() + $5 * INTERVAL '1 second',
 		    raw_message = CASE WHEN $2::text = 'waiting' THEN raw_message ELSE ''::bytea END
 		WHERE id = $1 AND status = 'processing'`,
 		m.ID, m.Status, to, metadata, delay.Seconds()); err != nil {
@@ -372,14 +414,16 @@ func (q *OutboundQueue) Purge(ctx context.Context) (int64, error) {
 // HoldForSender parks every not-yet-delivered message from a sender. Used by
 // the suspend ladder's hold rung: mail already accepted is retained (not
 // bounced) so a false positive can be undone by ReleaseForSender.
+// A message being tried at this moment is held when that attempt is over.
 // Returns the number of messages held.
 func (q *OutboundQueue) HoldForSender(ctx context.Context, senderPubkey string) (int64, error) {
 	res, err := q.db.ExecContext(ctx, `
 		UPDATE outbound_queue
-		SET status = $1
-		WHERE metadata->>'sender_pubkey' = $2
-		  AND status = $3
-	`, QueueStatusHeld, senderPubkey, QueueStatusWaiting)
+		SET status = CASE WHEN status = 'processing' THEN status ELSE 'held' END,
+		    metadata = CASE WHEN status = 'processing' THEN metadata || '{"hold": true}' ELSE metadata END
+		WHERE metadata->>'sender_pubkey' = $1
+		  AND status IN ('waiting', 'processing')
+	`, senderPubkey)
 	if err != nil {
 		return 0, fmt.Errorf("failed to hold messages for sender: %w", err)
 	}
@@ -394,10 +438,11 @@ func (q *OutboundQueue) HoldForSender(ctx context.Context, senderPubkey string) 
 func (q *OutboundQueue) ReleaseForSender(ctx context.Context, senderPubkey string) (int64, error) {
 	res, err := q.db.ExecContext(ctx, `
 		UPDATE outbound_queue
-		SET status = $1, next_attempt = NOW()
-		WHERE metadata->>'sender_pubkey' = $2
-		  AND status = $3
-	`, QueueStatusWaiting, senderPubkey, QueueStatusHeld)
+		SET status = CASE WHEN status = 'held' THEN 'waiting' ELSE status END,
+		    next_attempt = NOW(), metadata = metadata - 'hold'
+		WHERE metadata->>'sender_pubkey' = $1
+		  AND (status = 'held' OR status = 'processing' AND metadata->'hold' IS NOT NULL)
+	`, senderPubkey)
 	if err != nil {
 		return 0, fmt.Errorf("failed to release messages for sender: %w", err)
 	}
