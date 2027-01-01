@@ -111,14 +111,11 @@ func (v *DKIMVerifier) Verify(ctx context.Context, message []byte) *DKIMVerifica
 			sigResult.Valid = false
 			sigResult.Error = verification.Err.Error()
 			v.logger.Debug("DKIM signature invalid",
-				zap.String("domain", verification.Domain),
 				zap.Error(verification.Err))
 		} else {
 			sigResult.Valid = true
 			result.Valid = true // At least one valid signature
-			v.logger.Debug("DKIM signature valid",
-				zap.String("domain", verification.Domain),
-				zap.String("selector", verification.Identifier))
+			v.logger.Debug("DKIM signature valid")
 		}
 
 		result.Signatures = append(result.Signatures, sigResult)

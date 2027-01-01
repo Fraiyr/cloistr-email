@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"github.com/google/uuid"
 	"slices"
 	"strings"
@@ -89,6 +90,7 @@ type RecipientSendResult struct {
 	Email     string
 	Success   bool
 	Encrypted bool
+	Unknown   bool // not confirmed: it may have arrived
 	Error     string
 }
 
@@ -180,6 +182,10 @@ func (s *Service) WithAttachmentSealing(sealer *blobseal.Sealer, auth blossom.Au
 // would have to go to Blossom without a sealer. It is skipped instead.
 var ErrAttachmentNotSealable = errors.New("attachment sealing is not configured; not storing the file on Blossom")
 
+// ErrEmailNotFound is returned when a mailbox has no such message. Any other
+// error says nothing about whether it exists.
+var ErrEmailNotFound = errors.New("email not found")
+
 // ErrNotInTrash is returned when a permanent-delete or restore operation is
 // attempted on a message that is not currently in Trash.
 var ErrNotInTrash = errors.New("message is not in Trash")
@@ -220,7 +226,6 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	}
 
 	s.logger.Debug("Sender validated",
-		zap.String("email", senderAddr.Email),
 		zap.String("npub", req.SenderNpub[:16]+"..."))
 
 	// 1b. Abuse controls: tier send-rights (anonymous = receive-only), account
@@ -352,7 +357,13 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	}
 
 	// 5. Send via transport manager
-	deliveryResult, err := s.transportMgr.Send(ctx, msg)
+	// The last fifth of the time is for keeping the Sent copy.
+	deliverCtx, cancel := ctx, context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		deliverCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)*4/5)
+	}
+	deliveryResult, err := s.transportMgr.Send(deliverCtx, msg)
+	cancel()
 	if err != nil {
 		// Record failure metrics
 		metrics.EmailsSentTotal.WithLabelValues("smtp", "false", "failure").Inc()
@@ -369,9 +380,13 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 			Email:     r.Address,
 			Success:   r.Success,
 			Encrypted: r.Encrypted,
+			Unknown:   r.Unknown,
 		}
 		if r.Error != nil {
-			rr.Error = r.Error.Error()
+			var later bool
+			if rr.Error, later = transport.Reason(r.Error); later {
+				rr.Error += "; sending it again later may work"
+			}
 		}
 		result.Recipients = append(result.Recipients, rr)
 	}
@@ -508,12 +523,12 @@ func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRe
 		}
 	}
 	if email == nil {
-		return nil, fmt.Errorf("email not found")
+		return nil, ErrEmailNotFound
 	}
 
 	// Verify ownership
 	if email.MailboxPubkey != userNpub {
-		return nil, fmt.Errorf("access denied")
+		return nil, ErrEmailNotFound // not theirs: say no more than that
 	}
 	email = asReceived(email)
 
@@ -1448,7 +1463,7 @@ var ErrClientAttachmentNotEncrypted = errors.New("client-side encryption require
 func checkClientAttachmentsEncrypted(atts []AttachmentInput) error {
 	for _, a := range atts {
 		if !encryption.IsEncryptedAttachment(a.Data) {
-			return fmt.Errorf("%w: %s", ErrClientAttachmentNotEncrypted, a.Filename)
+			return fmt.Errorf("%w: %w", ErrClientAttachmentNotEncrypted, logsafe.Foreign(a.Filename))
 		}
 	}
 	return nil
@@ -1607,7 +1622,7 @@ func checkClientUploadAuth(senderPubkey string, atts []AttachmentInput, now time
 			continue
 		}
 		if err := blossom.ValidateUploadAuth(a.UploadAuth, senderPubkey, blossom.BlobHash(a.Data), now); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUploadAuth, a.Filename, err)
+			return fmt.Errorf("%w: %w: %w", ErrInvalidUploadAuth, logsafe.Foreign(a.Filename), logsafe.Opaque(err))
 		}
 	}
 	return nil
@@ -1662,7 +1677,7 @@ func (s *Service) attachmentBlob(ctx context.Context, senderNpub string, mode en
 		// this re-check keeps a plaintext file off Blossom if a future caller
 		// skips Send.
 		if !encryption.IsEncryptedAttachment(att.Data) {
-			return nil, "", fmt.Errorf("%w: %s", ErrClientAttachmentNotEncrypted, att.Filename)
+			return nil, "", fmt.Errorf("%w: %w", ErrClientAttachmentNotEncrypted, logsafe.Foreign(att.Filename))
 		}
 		return att.Data, "", nil
 	case encryption.ModeServerSide:

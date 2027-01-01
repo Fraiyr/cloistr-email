@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/email"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/identity"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
 )
 
@@ -362,5 +363,32 @@ func TestDeleteDraftV2RefusesNonDraft(t *testing.T) {
 	got, err := db.GetEmail(context.Background(), msg.ID)
 	if err != nil || got == nil {
 		t.Errorf("email should still exist: got=%v err=%v", got, err)
+	}
+}
+
+// A page that hears "not found" drops the message, so trouble with the database
+// must not sound like it.
+func TestGetEmailTellsMissingFromBroken(t *testing.T) {
+	db := trashTestDBCustom(t, trashUser, trashUser2)
+	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: trashUser, LocalPart: "me", Email: "me@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
+	svc := email.NewService(ids, nil, nil, db, zap.NewNop())
+	h := NewEmailHandler(svc, zap.NewNop())
+	theirs := insertTestEmail(t, db, trashUser2, "<theirs@get.test>", "", "a@x", "b@x", "received", "")
+	get := func(id string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v2/email/"+id, nil)
+		req = req.WithContext(context.WithValue(req.Context(), contextKeyUserID, trashUser))
+		w := httptest.NewRecorder()
+		h.GetEmailV2(w, mux.SetURLVars(req, map[string]string{"id": id}))
+		return w.Code
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	for what, id := range map[string]string{"missing": missing, "somebody else's": theirs.ID, "not an id": "nonsense"} {
+		if code := get(id); code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", what, code)
+		}
+	}
+	_ = db.Close()
+	if code := get(missing); code != http.StatusInternalServerError {
+		t.Errorf("database gone: %d, want 500", code)
 	}
 }

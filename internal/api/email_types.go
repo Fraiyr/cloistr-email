@@ -25,6 +25,11 @@ const (
 // SendEmailRequestV2 is the enhanced request body for sending email.
 // Supports both NIP-46 (server-side) and NIP-07 (client-side) encryption.
 type SendEmailRequestV2 struct {
+	// SendID is the page's own id for this message (a UUID), the same for every
+	// attempt. A message whose id is known is not sent again. Optional: pages
+	// from before it do not have one.
+	SendID string `json:"send_id,omitempty"`
+
 	// From selects which of the sender's owned addresses to send as
 	// (optional). Any active alias the authenticated pubkey owns is allowed;
 	// empty means use their primary address.
@@ -133,6 +138,10 @@ type RecipientSendResult struct {
 
 	// Encrypted indicates if the message to this recipient was encrypted
 	Encrypted bool `json:"encrypted"`
+
+	// Unknown: the recipient's server had the message but never confirmed it. It
+	// may have arrived, so it must not be sent again unasked.
+	Unknown bool `json:"unknown,omitempty"`
 
 	// Error message if this recipient failed
 	Error string `json:"error,omitempty"`

@@ -67,10 +67,13 @@ test:unit:
       alias: postgres
       variables:
         POSTGRES_PASSWORD: test
+    - name: redis:7-alpine
+      alias: redis
   variables:
     # internal/testdb gives each database test its own database here, and fails
     # the test instead of skipping it when this server is missing. -v names each
     # test in the log: without it a package whose tests all skip prints "ok".
+    TEST_REDIS_URL: "redis://redis:6379/0"
     TEST_PG_ADMIN_URL: "postgres://postgres:test@postgres:5432/postgres?sslmode=disable"
     GO_TEST_EXTRA: "-short -v"
 

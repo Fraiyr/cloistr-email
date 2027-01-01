@@ -188,7 +188,7 @@ func (s *EncryptionService) EncryptForRecipient(ctx context.Context, req *Encryp
 		}
 
 		s.logger.Debug("Using pre-encrypted content (NIP-07 mode)",
-			zap.String("recipient", truncatePubkey(req.RecipientPubkey)))
+			zap.String("recipient_pubkey", truncatePubkey(req.RecipientPubkey)))
 
 		return &EncryptionResult{
 			Ciphertext: req.PreEncrypted,
@@ -255,7 +255,7 @@ func (s *EncryptionService) DecryptForRecipient(ctx context.Context, req *Decryp
 	// If client-side encrypted, we can't decrypt - return ciphertext for client
 	if req.Mode == ModeClientSide {
 		s.logger.Debug("Message requires client-side decryption (NIP-07 mode)",
-			zap.String("recipient", truncatePubkey(req.RecipientPubkey)))
+			zap.String("recipient_pubkey", truncatePubkey(req.RecipientPubkey)))
 
 		return &DecryptionResult{
 			RequiresClientDecryption: true,

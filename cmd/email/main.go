@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/blobseal"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"github.com/nbd-wtf/go-nostr/nip19"
 	"net/http"
 	"os"
@@ -35,18 +36,22 @@ import (
 )
 
 func main() {
-	// Initialize logger
-	logger, err := zap.NewDevelopment()
+	// Load configuration, then the logger: its level is part of it.
+	cfg, cfgErr := config.Load()
+	level := ""
+	if cfgErr == nil {
+		level = cfg.LogLevel
+	}
+	logger, err := logsafe.New(level)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
 	}
 	defer func() { _ = logger.Sync() }()
-
-	// Load configuration
-	cfg, err := config.Load()
-	if err != nil {
-		logger.Fatal("Failed to load configuration", zap.Error(err))
+	logsafe.TakeOverStdLog(logger)
+	storage.SetCacheLogger(logger)
+	if cfgErr != nil {
+		logger.Fatal("Failed to load configuration", zap.Error(cfgErr))
 	}
 
 	logger.Info("Starting coldforge-email service",
@@ -334,7 +339,7 @@ func main() {
 		go reconciler.Run(subscriberCtx, cfg.UsageReconcileInterval)
 	}
 
-	emailHandler := api.NewEmailHandler(emailSvc, logger)
+	emailHandler := api.NewEmailHandler(emailSvc, logger).WithSendLedger(sessionStore.SendLedger())
 
 	// Setup routes. Extracted into buildRouter so the route table can be
 	// exercised directly by tests (httptest against the real *mux.Router)
@@ -344,10 +349,14 @@ func main() {
 
 	// Start API server
 	apiServer := &http.Server{
-		Addr:         cfg.ListenAddr,
-		Handler:      router,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		ErrorLog:    logsafe.StdLog(logger),
+		Addr:        cfg.ListenAddr,
+		Handler:     router,
+		ReadTimeout: 15 * time.Second,
+		// Longer than nginx waits (60 s), so nginx decides. Cutting an answer off
+		// does not stop the work: a send that took 16 s went out, and the page
+		// would have been told it had failed.
+		WriteTimeout: 65 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 
@@ -359,8 +368,9 @@ func main() {
 	metricsRouter.Handle("/metrics", promhttp.Handler())
 
 	metricsServer := &http.Server{
-		Addr:    cfg.MetricsAddr,
-		Handler: metricsRouter,
+		ErrorLog: logsafe.StdLog(logger),
+		Addr:     cfg.MetricsAddr,
+		Handler:  metricsRouter,
 	}
 
 	// Initialize inbound SMTP server if enabled
@@ -540,6 +550,7 @@ func buildRouter(
 	emailV2Routes := v2.PathPrefix("/email").Subrouter()
 	emailV2Routes.Use(apiHandler.AuthMiddleware)
 	emailV2Routes.HandleFunc("/send", emailHandler.SendEmailV2).Methods("POST")
+	emailV2Routes.HandleFunc("/send/{id}", emailHandler.SendStateV2).Methods("GET")
 	emailV2Routes.HandleFunc("/bulk", emailHandler.BulkActionV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts", emailHandler.CreateDraftV2).Methods("POST")
 	emailV2Routes.HandleFunc("/drafts/{id}", emailHandler.UpdateDraftV2).Methods("PUT")
@@ -602,6 +613,17 @@ func buildRouter(
 	return router
 }
 
+// routeOf names the route a request matched, such as /api/v2/email/{id}. The
+// address itself is the caller's text and can hold anything.
+func routeOf(r *http.Request) string {
+	if route := mux.CurrentRoute(r); route != nil {
+		if t, err := route.GetPathTemplate(); err == nil {
+			return t
+		}
+	}
+	return "(none)"
+}
+
 // loggingMiddleware logs HTTP requests and records metrics
 func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -618,10 +640,9 @@ func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 			// Log the request
 			logger.Info("HTTP request",
 				zap.String("method", r.Method),
-				zap.String("path", r.URL.Path), // not the query: it can hold searches and addresses
+				zap.String("route", routeOf(r)),
 				zap.Int("status", wrapped.statusCode),
 				zap.Duration("duration", duration),
-				zap.String("remote_addr", r.RemoteAddr),
 			)
 
 			// Record metrics

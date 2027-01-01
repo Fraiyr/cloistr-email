@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/signing"
 	"go.uber.org/zap"
 )
@@ -63,6 +64,10 @@ type SMTPTransport struct {
 	dkimSigner   *DKIMSigner   // legacy single-domain signer (from config.DKIM)
 	dkimProvider DKIMProvider  // per-domain signer lookup (multi-domain / BYO)
 	mxResolver   *MXResolver
+
+	// Replaced in tests.
+	resolveMX func(ctx context.Context, domain string) ([]string, error)
+	toHost    func(ctx context.Context, addr, from string, to []string, message []byte) error
 }
 
 // DKIMProvider resolves the DKIM signer for a domain, or nil if none is
@@ -121,6 +126,8 @@ func NewSMTPTransport(config *SMTPConfig, encryptor *encryption.EmailEncryptor, 
 		logger:     logger,
 		mxResolver: NewMXResolver(),
 	}
+	t.resolveMX = t.mxResolver.Resolve
+	t.toHost = t.sendToHost
 
 	// Initialize DKIM signer if configured
 	if config.DKIM != nil && config.DKIM.PrivateKey != "" {
@@ -144,7 +151,6 @@ func (t *SMTPTransport) Type() TransportType {
 // Send delivers a message via SMTP
 func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult, error) {
 	t.logger.Debug("Sending email via SMTP",
-		zap.String("from", msg.FromAddress),
 		zap.Int("recipients", len(msg.ToAddresses)+len(msg.CCAddresses)+len(msg.BCCAddresses)))
 
 	result := &DeliveryResult{
@@ -184,33 +190,48 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 	}
 
 	// Deliver based on mode
-	var sendErr error
+	var missed []NotDelivered
 	switch t.config.DeliveryMode {
 	case DeliveryModeDirect:
-		sendErr = t.sendDirect(ctx, msg.FromAddress, allRecipients, rawEmail)
+		missed = t.sendDirect(ctx, msg.FromAddress, allRecipients, rawEmail)
 	case DeliveryModeHybrid:
-		sendErr = t.sendHybrid(ctx, msg.FromAddress, allRecipients, rawEmail)
+		missed = t.sendHybrid(ctx, msg.FromAddress, allRecipients, rawEmail)
 	default: // DeliveryModeRelay
-		sendErr = t.sendViaSMTP(ctx, msg.FromAddress, allRecipients, rawEmail)
-	}
-
-	if sendErr != nil {
-		result.Error = sendErr
-		// Mark all recipients as failed
-		for _, addr := range allRecipients {
-			result.Recipients = append(result.Recipients, RecipientResult{
-				Address: addr,
-				Success: false,
-				Error:   sendErr,
-			})
+		if err := t.sendViaSMTP(ctx, msg.FromAddress, allRecipients, rawEmail); err != nil {
+			missed = failures(allRecipients, err)
 		}
-		return result, sendErr
 	}
 
-	// Success
+	why := make(map[string]error, len(missed))
+	for _, m := range missed {
+		why[m.Address] = m.Err
+	}
+	delivered, unknown := 0, 0
+	for _, addr := range allRecipients {
+		switch {
+		case why[addr] == nil:
+			delivered++
+		case errors.Is(why[addr], ErrNotKnown):
+			unknown++
+		}
+	}
+	if delivered+unknown == 0 {
+		result.Error = &DeliveryError{Recipients: missed}
+		for _, addr := range allRecipients {
+			result.Recipients = append(result.Recipients, RecipientResult{Address: addr, Error: why[addr]})
+		}
+		return result, result.Error
+	}
+
+	// Sent, if only to some of them, or perhaps: reporting that as a failure
+	// would make the sender send again, and the others would get it twice.
 	result.Success = true
 	result.MessageID = msg.MessageID
 	for _, addr := range allRecipients {
+		if err := why[addr]; err != nil {
+			result.Recipients = append(result.Recipients, RecipientResult{Address: addr, Error: err, Unknown: errors.Is(err, ErrNotKnown)})
+			continue
+		}
 		encrypted := deliveredEncrypted(msg, serverEncryptedTo, addr)
 		result.Recipients = append(result.Recipients, RecipientResult{
 			Address:   addr,
@@ -221,7 +242,9 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 
 	t.logger.Info("Email sent successfully via SMTP",
 		zap.String("message_id", msg.MessageID),
-		zap.Int("recipients", len(allRecipients)))
+		zap.Int("recipients", len(allRecipients)),
+		zap.Int("not_delivered", len(allRecipients)-delivered-unknown),
+		zap.Int("not_known", unknown))
 
 	return result, nil
 }
@@ -370,7 +393,7 @@ func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) (
 		}
 		encryptedBody, err := t.encryptor.EncryptEmailBody(ctx, msg.SenderPubkey, pubkey, msg.Body)
 		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrServerEncryption, err)
+			return nil, "", fmt.Errorf("%w: %w", ErrServerEncryption, logsafe.Opaque(err))
 		}
 		body = encryptedBody
 		isEncrypted = true
@@ -563,36 +586,23 @@ func writeAttachmentPart(sb *strings.Builder, att Attachment) {
 // SendRaw delivers an already-serialized RFC 5322 message. Used by the outbound
 // queue worker, whose messages were built (and DKIM-signed) when they were
 // enqueued — re-building them here would produce a different message than the
-// one already accepted.
+// one already accepted. A *DeliveryError names the recipients it did not reach;
+// the others have it. Those with ErrNotKnown must never be retried.
 func (t *SMTPTransport) SendRaw(ctx context.Context, from string, to []string, message []byte) error {
 	return t.sendViaSMTP(ctx, from, to, message)
 }
 
-// sendViaSMTP handles the SMTP connection and message submission
+// sendViaSMTP hands the message to the configured relay. See submit for the error.
 func (t *SMTPTransport) sendViaSMTP(ctx context.Context, from string, to []string, message []byte) error {
 	addr := fmt.Sprintf("%s:%d", t.config.Host, t.config.Port)
 
 	t.logger.Debug("Connecting to SMTP server", zap.String("addr", addr))
 
-	// Create connection with timeout
-	dialer := &net.Dialer{Timeout: t.config.Timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	client, err := t.connect(ctx, addr, t.config.Host)
 	if err != nil {
-		return fmt.Errorf("failed to connect to SMTP server: %w", err)
-	}
-
-	// Create SMTP client
-	client, err := smtp.NewClient(conn, t.config.Host)
-	if err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("failed to create SMTP client: %w", err)
+		return err
 	}
 	defer func() { _ = client.Close() }()
-
-	// Set local hostname
-	if err := client.Hello(t.config.LocalName); err != nil {
-		return fmt.Errorf("HELO failed: %w", err)
-	}
 
 	// STARTTLS if configured
 	if t.config.UseTLS {
@@ -615,38 +625,7 @@ func (t *SMTPTransport) sendViaSMTP(ctx context.Context, from string, to []strin
 		}
 	}
 
-	// Set sender
-	if err := client.Mail(from); err != nil {
-		return fmt.Errorf("MAIL FROM failed: %w", err)
-	}
-
-	// Set recipients
-	for _, recipient := range to {
-		if err := client.Rcpt(recipient); err != nil {
-			return fmt.Errorf("RCPT TO failed for %s: %w", recipient, err)
-		}
-	}
-
-	// Send message data
-	wc, err := client.Data()
-	if err != nil {
-		return fmt.Errorf("DATA command failed: %w", err)
-	}
-
-	_, err = wc.Write(message)
-	if err != nil {
-		_ = wc.Close()
-		return fmt.Errorf("failed to write message: %w", err)
-	}
-
-	if err := wc.Close(); err != nil {
-		return fmt.Errorf("failed to close data writer: %w", err)
-	}
-
-	// Quit gracefully
-	_ = client.Quit()
-
-	return nil
+	return submit(client, from, to, message)
 }
 
 // CanDeliver checks if this transport can deliver to the given address
@@ -801,67 +780,88 @@ func truncatePubkey(pubkey string) string {
 	return pubkey[:16] + "..."
 }
 
-// sendDirect delivers email directly to recipient MX servers
-func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string, message []byte) error {
+// sendDirect delivers email directly to recipient MX servers. It returns who
+// the message did not reach, and why.
+func (t *SMTPTransport) sendDirect(ctx context.Context, from string, to []string, message []byte) []NotDelivered {
 	// Group recipients by domain
 	byDomain := make(map[string][]string)
+	var missed []NotDelivered
 	for _, addr := range to {
 		parts := strings.Split(addr, "@")
 		if len(parts) != 2 {
+			missed = append(missed, NotDelivered{Address: addr, Err: errBadAddress})
 			continue
 		}
 		domain := parts[1]
 		byDomain[domain] = append(byDomain[domain], addr)
 	}
 
-	// Deliver to each domain
-	var lastErr error
+	// Deliver to each domain. Each gets its share of the time that is left, so
+	// that one silent server cannot use up everybody else's.
+	left := len(byDomain)
 	for domain, recipients := range byDomain {
-		mxHosts, err := t.mxResolver.Resolve(ctx, domain)
-		if err != nil {
-			t.logger.Warn("MX lookup failed",
-				zap.String("domain", domain),
-				zap.Error(err))
-			lastErr = err
-			continue
-		}
-
-		// Try each MX host in order
-		var delivered bool
-		for _, host := range mxHosts {
-			addr := fmt.Sprintf("%s:25", host)
-			t.logger.Debug("Attempting direct delivery",
-				zap.String("mx", host),
-				zap.String("domain", domain))
-
-			if err := t.sendToHost(ctx, addr, from, recipients, message); err != nil {
-				t.logger.Debug("Delivery to MX failed, trying next",
-					zap.String("mx", host),
-					zap.Error(err))
-				lastErr = err
-				continue
-			}
-
-			delivered = true
-			t.logger.Info("Direct delivery successful",
-				zap.String("mx", host),
-				zap.String("domain", domain),
-				zap.Int("recipients", len(recipients)))
-			break
-		}
-
-		if !delivered {
-			t.logger.Warn("All MX hosts failed for domain",
-				zap.String("domain", domain),
-				zap.Error(lastErr))
-		}
+		domainCtx, cancel := shareOfTime(ctx, left)
+		missed = append(missed, t.sendToDomain(domainCtx, domain, from, recipients, message)...)
+		cancel()
+		left--
 	}
 
-	return lastErr
+	return missed
+}
+
+// sendToDomain tries the mail servers of one domain in order. A recipient is
+// passed on to the next server only while no server took the message for them,
+// may have taken it, or refused them for good.
+func (t *SMTPTransport) sendToDomain(ctx context.Context, domain, from string, recipients []string, message []byte) (missed []NotDelivered) {
+	mxHosts, err := t.resolveMX(ctx, domain)
+	if err != nil {
+		t.logger.Warn("MX lookup failed",
+			zap.String("domain", domain),
+			zap.Error(err))
+		return notDelivered(recipients, err)
+	}
+
+	open := notDelivered(recipients, errNoMailServer)
+	for i, host := range mxHosts {
+		if len(open) == 0 || (i > 0 && ctx.Err() != nil) {
+			break
+		}
+		to := make([]string, len(open))
+		for i, r := range open {
+			to[i] = r.Address
+		}
+		hostCtx, cancel := shareOfTime(ctx, len(mxHosts)-i)
+		err := t.toHost(hostCtx, fmt.Sprintf("%s:25", host), from, to, message)
+		cancel()
+
+		open = nil
+		failed := failures(to, err)
+		for _, f := range failed {
+			if final(f.Err) {
+				missed = append(missed, f)
+			} else {
+				open = append(open, f)
+			}
+		}
+		if len(failed) > 0 {
+			t.logger.Warn("A mail server did not take the message for everybody",
+				zap.String("mx", host),
+				zap.String("domain", domain),
+				zap.Int("recipients", len(to)),
+				zap.Int("failed", len(failed)),
+				zap.Error(err))
+			continue
+		}
+		t.logger.Info("Direct delivery successful",
+			zap.String("mx", host),
+			zap.String("domain", domain),
+			zap.Int("recipients", len(to)))
+	}
+	return append(missed, open...)
 }
 
 // sendHybrid delivers to local domains directly, others via relay
-func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string, message []byte) error {
+func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string, message []byte) []NotDelivered {
 	var localRecipients, remoteRecipients []string
 
 	localDomains := make(map[string]bool)
@@ -883,51 +883,29 @@ func (t *SMTPTransport) sendHybrid(ctx context.Context, from string, to []string
 		}
 	}
 
-	var lastErr error
-
 	// Deliver local recipients directly
-	if len(localRecipients) > 0 {
-		if err := t.sendDirect(ctx, from, localRecipients, message); err != nil {
-			lastErr = err
-		}
-	}
+	missed := t.sendDirect(ctx, from, localRecipients, message)
 
 	// Deliver remote recipients via relay
 	if len(remoteRecipients) > 0 {
 		if err := t.sendViaSMTP(ctx, from, remoteRecipients, message); err != nil {
-			lastErr = err
+			missed = append(missed, failures(remoteRecipients, err)...)
 		}
 	}
 
-	return lastErr
+	return missed
 }
 
-// sendToHost sends to a specific SMTP host
+// sendToHost sends to a specific SMTP host. See submit for the error.
 func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, from string, to []string, message []byte) error {
 	t.logger.Debug("Connecting to SMTP host", zap.String("addr", addr))
 
-	// Create connection with timeout
-	dialer := &net.Dialer{Timeout: t.config.Timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
-	}
-
-	// Extract hostname from addr
 	host := strings.Split(addr, ":")[0]
-
-	// Create SMTP client
-	client, err := smtp.NewClient(conn, host)
+	client, err := t.connect(ctx, addr, host)
 	if err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("failed to create SMTP client: %w", err)
+		return err
 	}
 	defer func() { _ = client.Close() }()
-
-	// Set local hostname
-	if err := client.Hello(t.config.LocalName); err != nil {
-		return fmt.Errorf("HELO failed: %w", err)
-	}
 
 	// Try STARTTLS if available
 	if ok, _ := client.Extension("STARTTLS"); ok {
@@ -941,34 +919,33 @@ func (t *SMTPTransport) sendToHost(ctx context.Context, addr string, from string
 		}
 	}
 
-	// Set sender
-	if err := client.Mail(from); err != nil {
-		return fmt.Errorf("MAIL FROM failed: %w", err)
-	}
+	return submit(client, from, to, message)
+}
 
-	// Set recipients
-	for _, recipient := range to {
-		if err := client.Rcpt(recipient); err != nil {
-			return fmt.Errorf("RCPT TO failed for %s: %w", recipient, err)
-		}
-	}
-
-	// Send message data
-	wc, err := client.Data()
+// connect opens an SMTP conversation that ends when the time of ctx is over,
+// however silent the server is.
+func (t *SMTPTransport) connect(ctx context.Context, addr, host string) (*smtp.Client, error) {
+	dialer := &net.Dialer{Timeout: t.config.Timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("DATA command failed: %w", err)
+		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
-
-	_, err = wc.Write(message)
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(maxConversation)
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("failed to limit the connection: %w", err)
+	}
+	client, err := smtp.NewClient(conn, host)
 	if err != nil {
-		_ = wc.Close()
-		return fmt.Errorf("failed to write message: %w", err)
+		_ = conn.Close()
+		return nil, fmt.Errorf("failed to create SMTP client: %w", err)
 	}
-
-	if err := wc.Close(); err != nil {
-		return fmt.Errorf("failed to close data writer: %w", err)
+	if err := client.Hello(t.config.LocalName); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("HELO failed: %w", err)
 	}
-
-	_ = client.Quit()
-	return nil
+	return client, nil
 }

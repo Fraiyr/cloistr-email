@@ -260,6 +260,8 @@ export interface SignedNostrEvent {
 }
 
 export interface SendEmailRequest {
+  /** The same for every attempt at one message: the server sends it once. */
+  send_id?: string
   to: string[]
   cc?: string[]
   bcc?: string[]
@@ -282,6 +284,8 @@ export interface SendEmailResponse {
     email: string
     success: boolean
     encrypted: boolean
+    /** Not confirmed: it may have arrived. */
+    unknown?: boolean
     error?: string
   }[]
   error?: string
@@ -401,7 +405,10 @@ export const emailAPI = {
 
   // Backend v2 send route is POST /api/v2/email/send (prefix is /email,
   // singular). Posting to /emails hit no route → 404.
+  // Use lib/send-once.ts, which finds out what happened when no answer arrives.
   send: (data: SendEmailRequest) => apiV2.post<SendEmailResponse>('/email/send', data),
+  sendState: (id: string) =>
+    apiV2.get<{ state: 'sent' | 'pending' | 'unknown' | 'none'; result?: SendEmailResponse }>(`/email/send/${encodeURIComponent(id)}`),
 
   // Server-side drafts. An encrypted draft's body is a client envelope sealed
   // to the sender (see lib/server-draft.ts); the server refuses plaintext.

@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -26,10 +27,11 @@ import { clientModeSigner } from '../lib/client-signer'
 import { fetchAttachment, openedMessage, openMessage } from '../lib/open-message'
 import { useNostrAuth } from '@cloistr/auth'
 import { cachedProtectedSubject } from '../lib/protected-headers'
-import { composeDraftKey, saveDraft, loadDraft, clearDraft, hasDraftContent } from '../lib/draft-autosave'
+import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraftContent } from '../lib/draft-autosave'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
 import { onLeaveAccount, signedInAccount } from '../lib/page-account'
+import { contentDigest, sendOnce } from '../lib/send-once'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -95,7 +97,7 @@ export default function ComposePage() {
   // the resumed draft has loaded (no saving over it before then).
   const serverDraftId = useRef<string | null>(draftParam)
   const serverDraftReady = useRef(!draftParam)
-  const [serverDraftStatus, setServerDraftStatus] = useState<'saved' | 'error' | null>(null)
+  const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | null>(null)
   // Whether the encryption mode is settled: taken from the user's preference,
   // a restored or resumed draft, or an explicit choice. Nothing is saved to
   // the server before then, so text typed while the page still sits on its
@@ -176,15 +178,43 @@ export default function ComposePage() {
     setModeSettled(true)
   }
 
+  // A draft the server holds in readable form is not also kept here: only its
+  // id is, and it is read from the server again.
+  const [savedDraftId, setSavedDraftId] = useState(() => {
+    if (draftParam) return null
+    const local = loadDraft(draftKey)
+    return local?.serverId && !hasDraftContent(local) ? local.serverId : null
+  })
+  const resumeId = draftParam ?? savedDraftId
+  // The page is locked until the draft is in it: text typed before would be
+  // overwritten when it arrives.
+  const [resuming, setResuming] = useState(resumeId !== null)
+  const [resumeFailed, setResumeFailed] = useState(false)
+  const [resumeAttempt, setResumeAttempt] = useState(0)
+  const startNew = () => {
+    clearDraft(draftKey)
+    setSavedDraftId(null)
+    serverDraftId.current = null
+    serverDraftReady.current = true
+    setPrefilled(false)
+    setForwardFilled(false)
+    setResuming(false)
+    setResumeFailed(false)
+  }
+
   // Resume a server draft: it takes the place of the local autosave.
   useEffect(() => {
-    if (!draftParam) return
+    if (!resumeId) return
     let cancelled = false
+    setResuming(true)
+    setResumeFailed(false)
     emailAPI
-      .get(draftParam)
-      .then((res) => openServerDraft(res.data as Email, cmSigner))
+      .get(resumeId)
+      .then((res) => (res.data ? openServerDraft(res.data as Email, cmSigner) : null))
       .then((fields) => {
         if (cancelled) return
+        // Sent or deleted elsewhere: start as if there had been none.
+        if (!fields) return draftParam ? setResumeFailed(true) : startNew()
         setTo(fields.to)
         setCc(fields.cc)
         setShowCc(fields.cc !== '')
@@ -196,14 +226,18 @@ export default function ComposePage() {
         serverCopyPlain.current = fields.encryptionMode === 'none'
         setPrefilled(true)
         serverDraftReady.current = true
+        setResuming(false)
       })
-      .catch(() => {
-        if (!cancelled) setServerDraftStatus('error')
+      .catch((err) => {
+        if (cancelled) return
+        const gone = isAxiosError(err) && (err.response?.status === 404 || err.response?.status === 410)
+        if (gone && !draftParam) startNew()
+        else setResumeFailed(true)
       })
     return () => {
       cancelled = true
     }
-  }, [draftParam]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [resumeId, resumeAttempt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // On mount: attempt to restore a previously saved draft.
   useEffect(() => {
@@ -211,7 +245,16 @@ export default function ComposePage() {
       hasInitializedDraft.current = true
       return
     }
+    if (savedDraftId) {
+      serverDraftId.current = savedDraftId
+      serverDraftReady.current = false
+      setPrefilled(true)
+      setForwardFilled(true)
+      hasInitializedDraft.current = true
+      return
+    }
     const draft = loadDraft(draftKey)
+    if (draft?.serverId) serverDraftId.current = draft.serverId
     if (draft && hasDraftContent(draft)) {
       setTo(draft.to)
       setCc(draft.cc)
@@ -313,10 +356,15 @@ export default function ComposePage() {
   }, [originalId, prefilled])
 
   // Somebody else signed in: save now, or the last words typed would be lost.
+  // The text the server holds in readable form, to see whether it is current.
+  const onServer = useRef<string | null>(null)
+  const written = JSON.stringify([to, cc, subject, body, encryptionMode])
+  const writtenNow = useRef(written)
+  writtenNow.current = written
   const saveNow = useRef((_signedOut?: boolean) => {})
   saveNow.current = (signedOut = false) => {
-    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
-    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft)) {
+    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
+    if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft) && onServer.current !== written) {
       saveDraft(draftKey, draft, { sensitive: signedOut || treatEncrypted || encryptionMode !== 'none' })
     }
   }
@@ -335,12 +383,7 @@ export default function ComposePage() {
   useEffect(() => {
     if (!hasInitializedDraft.current || forwardPending) return
 
-    const timer = setTimeout(() => {
-      const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now() }
-      if (hasDraftContent(draft)) {
-        saveDraft(draftKey, draft, { sensitive: treatEncrypted || encryptionMode !== 'none' })
-      }
-    }, 1500)
+    const timer = setTimeout(() => saveNow.current(), 1500)
 
     return () => clearTimeout(timer)
   }, [to, cc, subject, body, encryptionMode, showCc, draftKey, treatEncrypted, forwardPending])
@@ -359,6 +402,8 @@ export default function ComposePage() {
     if (!replacingPlain && !hasDraftContent({ to, cc, subject, body, encryptionMode, showCc, savedAt: 0 })) return
 
     const timer = setTimeout(async () => {
+      const owner = draftsOwner()
+      const slow = setTimeout(() => setServerDraftStatus('saving'), 1000)
       try {
         let req = await buildServerDraft({ to, cc, subject, body, encryptionMode }, cmSigner)
         if (!req && replacingPlain) {
@@ -373,8 +418,20 @@ export default function ComposePage() {
         }
         serverCopyPlain.current = req.encryption_mode === 'none' && (req.body !== '' || req.subject !== '')
         setServerDraftStatus('saved')
+        // Unless something was typed meanwhile, the readable copy here has done
+        // its work. Leave only the id, to reopen the draft after a reload.
+        if (encryptionMode === 'none' && writtenNow.current === written && draftsOwner() === owner) {
+          onServer.current = written
+          clearDraft(draftKey)
+          if (!draftParam) {
+            const id = serverDraftId.current ?? undefined
+            saveDraft(draftKey, { to: '', cc: '', subject: '', body: '', encryptionMode, showCc: false, savedAt: Date.now(), serverId: id })
+          }
+        }
       } catch {
         setServerDraftStatus('error')
+      } finally {
+        clearTimeout(slow)
       }
     }, replacingPlain ? 0 : SERVER_DRAFT_DELAY_MS)
 
@@ -451,68 +508,83 @@ export default function ComposePage() {
     // encrypted send was refused. Never set automatically.
     mutationFn: async (opts?: { withoutEncryption?: boolean }) => {
       const mode: EncryptionMode = opts?.withoutEncryption ? 'none' : encryptionMode
-      let sendRequest: SendEmailRequest = {
-        to: [to],
-        subject,
-        body,
-        encryption_mode: mode,
-        ...(replyId && originalEmail?.message_id
-          ? {
-              in_reply_to: normalizeMessageId(originalEmail.message_id),
-              references: buildReferencesChain(originalEmail.references, originalEmail.message_id),
-            }
-          : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      }
-
-      if (cc) {
-        sendRequest.cc = cc
-          .split(',')
-          .map((e) => e.trim())
-          .filter(Boolean)
-      }
-
-      if (mode === 'client') {
-        if (!recipientPubkey) {
-          throw new Error('Cannot encrypt: recipient public key not found')
-        }
-        if (!cmSigner) {
-          throw new Error('Cannot encrypt: your signer does not support NIP-44')
-        }
-
-        // Everyone gets the same message, so it is encrypted for To AND every
-        // CC; anyone without a key stops the send by name.
-        const recipients = await resolveClientRecipients(
-          [to, ...(sendRequest.cc ?? [])],
-          { [to.trim()]: recipientPubkey },
-          async (email) => {
-            const res = await keyAPI.discover(email)
-            return res.data.found && res.data.pubkey ? res.data.pubkey : null
-          },
-        )
-        sendRequest = {
-          ...sendRequest,
-          ...(await buildClientModeSend({ subject, body, attachments }, recipients, cmSigner)),
-        }
-      } else if (mode === 'server' && recipientPubkey) {
-        sendRequest.recipient_pubkeys = { [to]: recipientPubkey }
-      }
-
-      return emailAPI.send(sendRequest)
+      const files = attachments.map((f) => [f.filename, f.data_base64.length])
+      const content = await contentDigest([to, cc, subject, body, mode, files])
+      // Each saved draft is a message of its own.
+      return sendOnce(draftParam ? `${draftKey}:${draftParam}` : draftKey, content, () => buildSend(mode))
     },
-    onSuccess: (response) => {
-      if (response.data.status === 'sent') {
-        clearDraft(draftKey)
-        // The draft is now a sent message; hard-delete the server draft copy
-        // (DELETE /email/drafts/{id}) rather than moving it to Trash.
-        if (serverDraftId.current) {
-          emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
-          serverDraftId.current = null
-        }
-        navigate('/inbox')
+    onSuccess: (result) => {
+      clearDraft(draftKey)
+      // The draft is now a sent message; hard-delete the server draft copy
+      // (DELETE /email/drafts/{id}) rather than moving it to Trash.
+      if (serverDraftId.current) {
+        emailAPI.deleteDraft(serverDraftId.current).catch(() => {})
+        serverDraftId.current = null
       }
+      const missed = (result.recipient_results ?? []).filter((r) => !r.success)
+      // Not a failed send: whoever got it, or may have, must not get it twice.
+      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown })) } } : undefined)
     },
   })
+  // The button says "Sending..." at once; a slow send says that it is alive.
+  const [sendIsSlow, setSendIsSlow] = useState(false)
+  useEffect(() => {
+    setSendIsSlow(false)
+    if (!sendMutation.isPending) return
+    const timer = setTimeout(() => setSendIsSlow(true), 5000)
+    return () => clearTimeout(timer)
+  }, [sendMutation.isPending])
+
+  const buildSend = async (mode: EncryptionMode): Promise<SendEmailRequest> => {
+    let sendRequest: SendEmailRequest = {
+      to: [to],
+      subject,
+      body,
+      encryption_mode: mode,
+      ...(replyId && originalEmail?.message_id
+        ? {
+            in_reply_to: normalizeMessageId(originalEmail.message_id),
+            references: buildReferencesChain(originalEmail.references, originalEmail.message_id),
+          }
+        : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
+    }
+
+    if (cc) {
+      sendRequest.cc = cc
+        .split(',')
+        .map((e) => e.trim())
+        .filter(Boolean)
+    }
+
+    if (mode === 'client') {
+      if (!recipientPubkey) {
+        throw new Error('Cannot encrypt: recipient public key not found')
+      }
+      if (!cmSigner) {
+        throw new Error('Cannot encrypt: your signer does not support NIP-44')
+      }
+
+      // Everyone gets the same message, so it is encrypted for To AND every
+      // CC; anyone without a key stops the send by name.
+      const recipients = await resolveClientRecipients(
+        [to, ...(sendRequest.cc ?? [])],
+        { [to.trim()]: recipientPubkey },
+        async (email) => {
+          const res = await keyAPI.discover(email)
+          return res.data.found && res.data.pubkey ? res.data.pubkey : null
+        },
+      )
+      sendRequest = {
+        ...sendRequest,
+        ...(await buildClientModeSend({ subject, body, attachments }, recipients, cmSigner)),
+      }
+    } else if (mode === 'server' && recipientPubkey) {
+      sendRequest.recipient_pubkeys = { [to]: recipientPubkey }
+    }
+
+    return sendRequest
+  }
 
   const handleSend = async () => {
     if (plainNeedsConfirm || forwardPending || carryingFiles) return
@@ -569,8 +641,32 @@ export default function ComposePage() {
 
       {serverDraftStatus && (
         <p className="text-xs text-muted-foreground" role="status">
-          {serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
+          {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
         </p>
+      )}
+      {resumeFailed && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 px-4 py-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
+          <span className="flex-1">Your saved draft could not be opened. It is still in Drafts.</span>
+          <button
+            type="button"
+            onClick={() => setResumeAttempt((n) => n + 1)}
+            className="min-h-[44px] px-4 border border-cloistr-error/40 rounded-lg hover:bg-cloistr-error/5 transition"
+          >
+            Try again
+          </button>
+          {!draftParam && (
+            <button
+              type="button"
+              onClick={startNew}
+              className="min-h-[44px] px-4 border border-cloistr-error/40 rounded-lg hover:bg-cloistr-error/5 transition"
+            >
+              Start a new message
+            </button>
+          )}
+        </div>
+      )}
+      {resuming && !resumeFailed && (
+        <p role="status" className="mb-2 text-sm text-cloistr-text-muted">Opening your draft…</p>
       )}
       {/* Draft restored banner */}
       {draftRestoredAt !== null && (
@@ -595,7 +691,7 @@ export default function ComposePage() {
         </div>
       )}
 
-      <div className="bg-cloistr-bg rounded-lg shadow p-4 md:p-6 max-w-3xl w-full">
+      <fieldset disabled={resuming} className="border-0 min-w-0 m-0 bg-cloistr-bg rounded-lg shadow p-4 md:p-6 max-w-3xl w-full">
         {/* To Field */}
         <div className="mb-4">
           <div className="flex items-center justify-between mb-1">
@@ -875,6 +971,11 @@ export default function ComposePage() {
               "you are still signed in" rather than a bare error message that
               reads like a logout. Retry re-runs the full send; Go back navigates
               to the inbox without clearing session state. */}
+        {sendMutation.isPending && sendIsSlow && (
+          <p role="status" className="mb-4 text-sm text-cloistr-text-muted">
+            Sending… This is taking longer than usual. Please keep this page open.
+          </p>
+        )}
         {sendMutation.isError && (
           axios.isAxiosError(sendMutation.error) || sendMutation.error instanceof RecipientKeyError ? (
             <div className="mb-4 p-4 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg">
@@ -942,7 +1043,7 @@ export default function ComposePage() {
             </span>
           )}
         </div>
-      </div>
+      </fieldset>
 
       <ConfirmDialog
         open={confirmDiscard}

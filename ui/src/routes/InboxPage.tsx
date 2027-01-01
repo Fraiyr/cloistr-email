@@ -10,6 +10,7 @@ import { openMessage } from '../lib/open-message'
 import { clientModeSigner } from '../lib/client-signer'
 import { useNostrAuth } from '@cloistr/auth'
 import UndoToast from '../components/UndoToast'
+import UndeliveredNotice from '../components/UndeliveredNotice'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { deleteForever, failureText } from '../lib/trash'
 import { signedInAccount } from '../lib/page-account'
@@ -290,6 +291,8 @@ export default function InboxPage() {
           </Link>
         </div>
       </div>
+
+      <UndeliveredNotice />
 
       {folder === 'trash' && trashNotice && emails.length > 0 && (
         <div className="mx-4 mb-2 p-3 flex items-center gap-3 bg-cloistr-bg-elevated border border-cloistr-border rounded-lg text-sm">
