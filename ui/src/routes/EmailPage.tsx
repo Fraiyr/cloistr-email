@@ -412,7 +412,7 @@ export default function EmailPage() {
                 <button
                   onClick={handleDecrypt}
                   disabled={!canDecrypt || isDecrypting}
-                  className="min-h-[44px] px-4 py-2 bg-cloistr-warning text-white rounded-lg hover:bg-cloistr-warning-hover disabled:opacity-50 disabled:cursor-not-allowed transition text-sm"
+                  className="min-h-[44px] px-4 py-2 bg-cloistr-primary text-white rounded-lg hover:bg-cloistr-primary-hover disabled:opacity-50 disabled:cursor-not-allowed transition text-sm"
                 >
                   {isDecrypting ? 'Decrypting…' : !hasNip44 ? 'Your signer cannot decrypt' : 'Decrypt Message'}
                 </button>
