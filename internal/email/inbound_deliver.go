@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/blossom"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/transport"
@@ -54,7 +55,7 @@ func (p *InboundProcessor) deliver(ctx context.Context, parsed *ParsedMessage, t
 		}
 		metrics.InboundNotStoredTotal.WithLabelValues(reason).Inc()
 		p.logger.Error("Failed to store message for recipient",
-			zap.String("recipient", recipient), zap.String("reason", reason), zap.Error(err))
+			zap.String("recipient_domain", logsafe.Domain(recipient)), zap.String("reason", reason), zap.Error(err))
 		failed = append(failed, err)
 	}
 	if len(failed) == 0 {

@@ -152,18 +152,15 @@ func (v *EmailVerifier) Verify(ctx context.Context, email *VerifiableEmail) *Ver
 		nip05Pubkey, err := v.nip05Resolver.ResolvePubkey(ctx, emailAddr)
 		if err != nil {
 			v.logger.Debug("NIP-05 lookup failed",
-				zap.String("address", emailAddr),
 				zap.Error(err))
 			// Don't fail verification, just note NIP-05 wasn't verified
 			result.NIP05Verified = false
 		} else if nip05Pubkey == email.NostrPubkey {
 			result.NIP05Verified = true
-			v.logger.Debug("NIP-05 verification successful",
-				zap.String("address", emailAddr))
+			v.logger.Debug("NIP-05 verification successful")
 		} else {
 			result.NIP05Verified = false
 			v.logger.Warn("NIP-05 pubkey mismatch",
-				zap.String("address", emailAddr),
 				zap.String("header_pubkey", truncateKey(email.NostrPubkey)),
 				zap.String("nip05_pubkey", truncateKey(nip05Pubkey)))
 		}

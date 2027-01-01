@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"go.uber.org/zap"
 )
 
@@ -148,12 +149,12 @@ func (s *Service) ValidateSender(ctx context.Context, npub string) (*UnifiedAddr
 		owned, err := s.verifier.VerifyAddressOwnership(ctx, npub, addr.Email)
 		if err != nil {
 			s.logger.Warn("cloistr-me verification failed, allowing based on local data",
-				zap.String("email", addr.Email),
+				zap.String("domain", logsafe.Domain(addr.Email)),
 				zap.Error(err))
 			// Don't fail if cloistr-me is unreachable - fall back to local data
 		} else if !owned {
 			s.logger.Warn("cloistr-me reports address not owned by pubkey",
-				zap.String("email", addr.Email),
+				zap.String("domain", logsafe.Domain(addr.Email)),
 				zap.String("npub", npub[:16]+"..."))
 			return nil, ErrAddressOwnershipMismatch
 		}
@@ -202,11 +203,11 @@ func (s *Service) ResolveFromAddress(ctx context.Context, npub, fromAddress stri
 		owned, err := s.verifier.VerifyAddressOwnership(ctx, npub, match.Email)
 		if err != nil {
 			s.logger.Warn("cloistr-me verification failed, allowing based on local data",
-				zap.String("email", match.Email),
+				zap.String("domain", logsafe.Domain(match.Email)),
 				zap.Error(err))
 		} else if !owned {
 			s.logger.Warn("cloistr-me reports address not owned by pubkey",
-				zap.String("email", match.Email),
+				zap.String("domain", logsafe.Domain(match.Email)),
 				zap.String("npub", npub[:16]+"..."))
 			return nil, ErrAddressOwnershipMismatch
 		}
@@ -256,7 +257,7 @@ func (s *Service) ResolveRecipient(ctx context.Context, email string) (*External
 			// Log but don't fail if NIP-05 lookup fails
 			if err != nil {
 				s.logger.Debug("NIP-05 lookup failed for recipient",
-					zap.String("email", email),
+					zap.String("domain", logsafe.Domain(email)),
 					zap.Error(err))
 			}
 		}
@@ -321,7 +322,7 @@ func (s *Service) RegisterAddress(ctx context.Context, npub, localPart, displayN
 
 	s.logger.Info("Registered unified address",
 		zap.String("npub", npub[:16]+"..."),
-		zap.String("email", addr.Email))
+		zap.String("domain", logsafe.Domain(addr.Email)))
 
 	return addr, nil
 }

@@ -116,15 +116,13 @@ func (c *CloistrMeClient) VerifyAddressOwnership(ctx context.Context, pubkey, ad
 	req.Header.Set("Content-Type", "application/json")
 
 	c.logger.Debug("verifying address ownership",
-		zap.String("pubkey", truncateKey(pubkey)),
-		zap.String("address", address))
+		zap.String("pubkey", truncateKey(pubkey)))
 
 	// Make request
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.logger.Error("cloistr-me request failed",
-			zap.Error(err),
-			zap.String("url", reqURL.String()))
+			zap.Error(err))
 		return false, fmt.Errorf("cloistr-me request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -136,8 +134,7 @@ func (c *CloistrMeClient) VerifyAddressOwnership(ctx context.Context, pubkey, ad
 
 	if resp.StatusCode == http.StatusNotFound {
 		// Address not found in cloistr-me - not owned
-		c.logger.Debug("address not found in cloistr-me",
-			zap.String("address", address))
+		c.logger.Debug("address not found in cloistr-me")
 		return false, nil
 	}
 
@@ -152,7 +149,6 @@ func (c *CloistrMeClient) VerifyAddressOwnership(ctx context.Context, pubkey, ad
 	}
 
 	c.logger.Debug("address verification result",
-		zap.String("address", address),
 		zap.Bool("valid", verifyResp.Valid))
 
 	return verifyResp.Valid, nil

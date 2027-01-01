@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/signing"
 	"go.uber.org/zap"
 )
@@ -150,7 +151,6 @@ func (t *SMTPTransport) Type() TransportType {
 // Send delivers a message via SMTP
 func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult, error) {
 	t.logger.Debug("Sending email via SMTP",
-		zap.String("from", msg.FromAddress),
 		zap.Int("recipients", len(msg.ToAddresses)+len(msg.CCAddresses)+len(msg.BCCAddresses)))
 
 	result := &DeliveryResult{
@@ -393,7 +393,7 @@ func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) (
 		}
 		encryptedBody, err := t.encryptor.EncryptEmailBody(ctx, msg.SenderPubkey, pubkey, msg.Body)
 		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrServerEncryption, err)
+			return nil, "", fmt.Errorf("%w: %w", ErrServerEncryption, logsafe.Opaque(err))
 		}
 		body = encryptedBody
 		isEncrypted = true

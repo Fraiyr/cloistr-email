@@ -26,8 +26,13 @@ type inboundFixture struct {
 
 func newInboundFixture(t *testing.T) *inboundFixture {
 	t.Helper()
+	return newInboundFixtureLogging(t, zap.NewNop())
+}
+
+func newInboundFixtureLogging(t *testing.T, logger *zap.Logger) *inboundFixture {
+	t.Helper()
 	dbURL := testdb.Fresh(t)
-	db, err := storage.NewPostgres(dbURL, zap.NewNop())
+	db, err := storage.NewPostgres(dbURL, logger)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -45,7 +50,7 @@ func newInboundFixture(t *testing.T) *inboundFixture {
 		expires_at TIMESTAMPTZ, grace_period_ends TIMESTAMPTZ, ban_reason TEXT)`); err != nil {
 		t.Fatalf("addresses: %v", err)
 	}
-	return &inboundFixture{db: db, proc: NewInboundProcessor(db, nil, zap.NewNop())}
+	return &inboundFixture{db: db, proc: NewInboundProcessor(db, nil, logger)}
 }
 
 // user creates a mailbox owner and returns their pubkey and address.

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"io"
 	"net/mail"
 	"strings"
@@ -238,6 +239,7 @@ func NewSMTPServer(config *SMTPServerConfig, handler MessageHandler, validator R
 
 	// Create the SMTP server
 	server := smtp.NewServer(backend)
+	server.ErrorLog = logsafe.StdLog(logger)
 	server.Addr = config.ListenAddr
 	server.Domain = config.Domain
 	server.MaxMessageBytes = int64(config.MaxMessageSize)
@@ -309,9 +311,7 @@ func (b *smtpBackend) NewSession(c *smtp.Conn) (smtp.Session, error) {
 	remoteAddr := c.Conn().RemoteAddr().String()
 	clientIP := extractIP(remoteAddr)
 
-	b.logger.Debug("New SMTP session",
-		zap.String("remote_addr", remoteAddr),
-		zap.String("client_ip", clientIP))
+	b.logger.Debug("New SMTP session")
 
 	// Check rate limits for connection
 	if b.server.rateLimiter != nil {
@@ -363,7 +363,7 @@ type smtpSession struct {
 
 // Mail implements smtp.Session - handles MAIL FROM command
 func (s *smtpSession) Mail(from string, opts *smtp.MailOptions) error {
-	s.logger.Debug("MAIL FROM", zap.String("from", from))
+	s.logger.Debug("MAIL FROM")
 
 	// Basic validation of sender address
 	if from == "" {
@@ -378,7 +378,7 @@ func (s *smtpSession) Mail(from string, opts *smtp.MailOptions) error {
 		// Try with angle brackets
 		addr, err = mail.ParseAddress("<" + from + ">")
 		if err != nil {
-			s.logger.Debug("Invalid sender address", zap.String("from", from), zap.Error(err))
+			s.logger.Debug("Invalid sender address", zap.Error(err))
 			return &smtp.SMTPError{
 				Code:         553,
 				EnhancedCode: smtp.EnhancedCode{5, 1, 3},
@@ -402,11 +402,8 @@ func (s *smtpSession) Mail(from string, opts *smtp.MailOptions) error {
 
 		s.spfResult = s.backend.server.spfValidator.Check(ctx, s.clientIP, s.fromDomain, s.from)
 		s.logger.Debug("SPF check result",
-			zap.String("from", s.from),
-			zap.String("domain", s.fromDomain),
 			zap.String("client_ip", s.clientIP),
-			zap.String("result", string(s.spfResult.Result)),
-			zap.String("explanation", s.spfResult.Explanation))
+			zap.String("result", string(s.spfResult.Result)))
 
 		// Handle SPF failure based on policy
 		if s.spfResult.Result == SPFFail && s.backend.server.config.SPFFailAction == "reject" {
@@ -423,7 +420,7 @@ func (s *smtpSession) Mail(from string, opts *smtp.MailOptions) error {
 
 // Rcpt implements smtp.Session - handles RCPT TO command
 func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
-	s.logger.Debug("RCPT TO", zap.String("to", to))
+	s.logger.Debug("RCPT TO")
 
 	// Parse the address
 	addr, err := mail.ParseAddress(to)
@@ -463,7 +460,7 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 
 		if !allowed {
 			s.logger.Debug("Recipient domain not allowed",
-				zap.String("recipient", recipient),
+				zap.String("recipient_domain", logsafe.Domain(recipient)),
 				zap.String("domain", domain))
 			return &smtp.SMTPError{
 				Code:         550,
@@ -480,7 +477,7 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 
 		if err := s.backend.server.validator.ValidateRecipient(ctx, recipient); err != nil {
 			s.logger.Debug("Recipient validation failed",
-				zap.String("recipient", recipient),
+				zap.String("recipient_domain", logsafe.Domain(recipient)),
 				zap.Error(err))
 			if errors.Is(err, ErrRecipientLookup) {
 				return &smtp.SMTPError{
@@ -503,7 +500,7 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 
 // Data implements smtp.Session - handles DATA command
 func (s *smtpSession) Data(r io.Reader) error {
-	s.logger.Debug("DATA", zap.String("from", s.from), zap.Strings("to", s.to))
+	s.logger.Debug("DATA", zap.Int("recipients", len(s.to)))
 
 	// Check rate limits for message
 	if s.backend.server.rateLimiter != nil {
@@ -554,7 +551,6 @@ func (s *smtpSession) Data(r io.Reader) error {
 
 		if err := s.backend.server.fblHandler.ProcessComplaint(ctx, data); err != nil {
 			s.logger.Error("Failed to process spam complaint",
-				zap.String("from", s.from),
 				zap.Error(err))
 		} else {
 			// Complaint recorded; do not deliver the report as ordinary mail.
@@ -571,8 +567,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 
 		s.logger.Debug("DKIM verification result",
 			zap.Bool("valid", dkimResult.Valid),
-			zap.Int("signatures", len(dkimResult.Signatures)),
-			zap.String("error", dkimResult.Error))
+			zap.Int("signatures", len(dkimResult.Signatures)))
 
 		// Handle DKIM failure based on policy
 		if !dkimResult.Valid && s.backend.server.config.DKIMFailAction == "reject" {
@@ -593,8 +588,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	}
 
 	s.logger.Info("Message received",
-		zap.String("from", s.from),
-		zap.Strings("to", s.to),
+		zap.Int("recipients", len(s.to)),
 		zap.Int64("size", n),
 		zap.String("spf", s.spfResultString()),
 		zap.String("dkim", dkimResultString(dkimResult)))
@@ -622,8 +616,7 @@ func (s *smtpSession) handOver(dkimResult *DKIMVerificationResult, data []byte) 
 	err := s.backend.server.handler.HandleMessage(ctx, s.from, s.to, data)
 	if err != nil {
 		s.logger.Error("Failed to handle message",
-			zap.String("from", s.from),
-			zap.Strings("to", s.to),
+			zap.Int("recipients", len(s.to)),
 			zap.Error(err))
 		if !isPermanentError(err) {
 			return tempFail // retried, so not recorded as a bounce yet
@@ -654,7 +647,7 @@ func (s *smtpSession) recordBounce(data []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := h.ProcessBounce(ctx, s.from, s.to, data); err != nil {
-		s.logger.Error("Failed to record bounce", zap.String("from", s.from), zap.Error(err))
+		s.logger.Error("Failed to record bounce", zap.Error(err))
 	}
 }
 

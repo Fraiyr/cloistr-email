@@ -93,10 +93,7 @@ func (v *SPFValidator) Check(ctx context.Context, ip string, domain string, send
 		Domain: domain,
 	}
 
-	v.logger.Debug("Checking SPF",
-		zap.String("ip", ip),
-		zap.String("domain", domain),
-		zap.String("sender", sender))
+	v.logger.Debug("Checking SPF")
 
 	// Parse IP address
 	clientIP := net.ParseIP(ip)
@@ -130,9 +127,7 @@ func (v *SPFValidator) Check(ctx context.Context, ip string, domain string, send
 	result.Explanation = explanation
 
 	v.logger.Debug("SPF check complete",
-		zap.String("domain", domain),
-		zap.String("result", string(result.Result)),
-		zap.String("explanation", explanation))
+		zap.String("result", string(result.Result)))
 
 	return result
 }

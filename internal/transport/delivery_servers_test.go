@@ -119,7 +119,12 @@ func (f *fakeMX) talk(c net.Conn, how string, over <-chan struct{}) {
 // sendTo sends over real connections. mx lists each domain's servers in order.
 func sendTo(t *testing.T, limit time.Duration, mx map[string][]*fakeMX, to ...string) (map[string]RecipientResult, error) {
 	t.Helper()
-	tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, nil, zap.NewNop())
+	return sendToLogging(t, zap.NewNop(), limit, mx, to...)
+}
+
+func sendToLogging(t *testing.T, logger *zap.Logger, limit time.Duration, mx map[string][]*fakeMX, to ...string) (map[string]RecipientResult, error) {
+	t.Helper()
+	tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
