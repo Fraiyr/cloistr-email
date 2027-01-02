@@ -22,12 +22,13 @@
  * the user watching an infinite flicker.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useNostrAuth } from '@cloistr/auth'
 import { Header, LoginModal } from '@cloistr/ui/components'
 import { useLoginWithSigner } from '../hooks/useLoginWithSigner'
 import { SIGNER_URL, SIGNER_HOST } from '../lib/serviceConfig'
+import { serverSessionEnded } from '../lib/api'
 
 export const FEATURES = [
   { icon: '🔑', title: 'Your keys, your inbox', body: 'Your Nostr key is your identity. Sign in with a username and password, or with your own signer.' },
@@ -47,6 +48,15 @@ export default function LoginPage() {
   const location = useLocation()
   const notice = (location.state as { notice?: string } | null)?.notice ?? null
   const locationError = (location.state as { authError?: string } | null)?.authError ?? null
+
+  const [sessionLeft, setSessionLeft] = useState(false)
+  useEffect(() => {
+    let here = true
+    void serverSessionEnded().then((ended) => here && setSessionLeft(!ended))
+    return () => {
+      here = false
+    }
+  }, [])
 
   const handleClose = async () => {
     setModalOpen(false)
@@ -89,6 +99,11 @@ export default function LoginPage() {
         {notice && (
           <p role="status" className="mb-6 rounded-lg border border-[var(--cloistr-border)] px-4 py-3 text-sm">
             {notice}
+          </p>
+        )}
+        {sessionLeft && (
+          <p role="status" className="mb-6 rounded-lg border border-[var(--cloistr-border)] px-4 py-3 text-sm">
+            You are signed out in this browser, but our server did not confirm it. The session there ends by itself within 24 hours.
           </p>
         )}
         {displayError && (

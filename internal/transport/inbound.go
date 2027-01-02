@@ -243,6 +243,7 @@ func NewSMTPServer(config *SMTPServerConfig, handler MessageHandler, validator R
 	server.Addr = config.ListenAddr
 	server.Domain = config.Domain
 	server.MaxMessageBytes = int64(config.MaxMessageSize)
+	server.MaxLineLength = maxLine
 	server.MaxRecipients = config.MaxRecipients
 	server.ReadTimeout = config.ReadTimeout
 	server.WriteTimeout = config.WriteTimeout
@@ -498,6 +499,20 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 	return nil
 }
 
+// maxLine is the longest line taken in. The standard says 998 bytes, but HTML
+// mail and reports do have longer ones, and others accept them. The library's
+// own limit of 2000 was answered with "try again" until the sender gave up. It
+// sees only part of what comes by BDAT; longestLine makes that the same.
+const maxLine = 1 << 20
+
+func longestLine(data []byte) int {
+	longest := 0
+	for line := range bytes.Lines(data) {
+		longest = max(longest, len(line))
+	}
+	return longest
+}
+
 // Data implements smtp.Session - handles DATA command
 func (s *smtpSession) Data(r io.Reader) error {
 	s.logger.Debug("DATA", zap.Int("recipient_count", len(s.to)))
@@ -522,6 +537,13 @@ func (s *smtpSession) Data(r io.Reader) error {
 	limitedReader := io.LimitReader(r, maxSize+1)
 
 	n, err := buf.ReadFrom(limitedReader)
+	if errors.Is(err, smtp.ErrTooLongLine) || err == nil && longestLine(buf.Bytes()) > maxLine {
+		return &smtp.SMTPError{
+			Code:         554,
+			EnhancedCode: smtp.EnhancedCode{5, 6, 0},
+			Message:      "A line of this message is too long",
+		}
+	}
 	if err != nil {
 		s.logger.Error("Failed to read message data", zap.Error(err))
 		return &smtp.SMTPError{

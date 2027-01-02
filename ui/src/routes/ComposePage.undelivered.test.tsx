@@ -40,7 +40,9 @@ async function write() {
   fireEvent.change(screen.getByPlaceholderText('recipient@example.com'), { target: { value: 'bob@a.test' } })
   fireEvent.change(screen.getByPlaceholderText('Email subject'), { target: { value: 'Hi' } })
   fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'Hello' } })
-  fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+  const button = screen.getByRole('button', { name: /^send$/i }) as HTMLButtonElement
+  await waitFor(() => expect(button.disabled).toBe(false)) // the encryption setting is in
+  fireEvent.click(button)
 }
 
 describe('a message that did not arrive', () => {

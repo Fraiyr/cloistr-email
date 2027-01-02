@@ -101,9 +101,8 @@ export default function ComposePage() {
   const serverDraftReady = useRef(!draftParam)
   const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | 'unsealed' | null>(null)
   // Whether the encryption mode is settled: taken from the user's preference,
-  // a restored or resumed draft, or an explicit choice. Nothing is saved to
-  // the server before then, so text typed while the page still sits on its
-  // 'none' default never reaches the server as plaintext.
+  // a restored or resumed draft, or an explicit choice. Nothing is sent, or
+  // saved to the server, before then: the page's own 'none' is not a choice.
   const [modeSettled, setModeSettled] = useState(false)
   // True while the server's copy of this draft is plaintext. Switching to an
   // encrypted mode then overwrites it immediately rather than after the
@@ -158,17 +157,24 @@ export default function ComposePage() {
   // A confirm covers one mode choice: any change of mode asks again.
   useEffect(() => setPlainConfirmed(false), [encryptionMode])
 
-  // The user's preferred encryption mode. Until it loads (or if it fails to)
-  // the mode is not settled and nothing is saved to the server.
-  const { data: capResponse } = useQuery({
+  // The user's preferred encryption mode. If it does not load, the user says
+  // how to send this message. An answer without a mode is no answer.
+  const { data: capResponse, isError: capError, refetch: reloadSetting } = useQuery({
     queryKey: ['encryption-capabilities'],
     queryFn: () => encryptionAPI.getCapabilities(),
   })
+  const storedMode = capResponse?.data?.preferred_mode
+  const settingFailed = capError || (!!capResponse && !storedMode)
   useEffect(() => {
-    if (!capResponse || modeSettled || draftParam) return
-    setEncryptionMode(preferredComposeMode(capResponse.data?.preferred_mode))
+    if (!storedMode || modeSettled || draftParam) return
+    setEncryptionMode(preferredComposeMode(storedMode))
     setModeSettled(true)
-  }, [capResponse]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [storedMode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [settingIsSlow, setSettingIsSlow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettingIsSlow(true), 3000)
+    return () => clearTimeout(timer)
+  }, [])
 
   // An explicit choice in the mode picker settles the mode.
   const chooseMode = (mode: EncryptionMode) => {
@@ -258,8 +264,10 @@ export default function ComposePage() {
       setCc(draft.cc)
       setSubject(draft.subject)
       setBody(draft.body)
-      setEncryptionMode(draft.encryptionMode)
-      setModeSettled(true)
+      if (!draft.modeOpen) {
+        setEncryptionMode(draft.encryptionMode)
+        setModeSettled(true)
+      }
       setShowCc(draft.showCc)
       setPrefilled(true)
       setForwardFilled(true)
@@ -363,9 +371,9 @@ export default function ComposePage() {
   writtenNow.current = written
   const saveNow = useRef((_signedOut?: boolean) => {})
   saveNow.current = (signedOut = false) => {
-    const draft = { to, cc, subject, body, encryptionMode, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
+    const draft = { to, cc, subject, body, encryptionMode, modeOpen: !modeSettled || undefined, showCc, savedAt: Date.now(), serverId: serverDraftId.current ?? undefined }
     if (hasInitializedDraft.current && !forwardPending && hasDraftContent(draft) && onServer.current !== written) {
-      saveDraft(draftKey, draft, { sensitive: signedOut || treatEncrypted || encryptionMode !== 'none' })
+      saveDraft(draftKey, draft, { sensitive: signedOut || treatEncrypted || !modeSettled || encryptionMode !== 'none' })
     }
   }
   useEffect(() => {
@@ -396,7 +404,7 @@ export default function ComposePage() {
     const timer = setTimeout(() => saveNow.current(), 1500)
 
     return () => clearTimeout(timer)
-  }, [to, cc, subject, body, encryptionMode, showCc, draftKey, treatEncrypted, forwardPending])
+  }, [to, cc, subject, body, encryptionMode, modeSettled, showCc, draftKey, treatEncrypted, forwardPending])
 
   // Debounced server save: the first save creates the draft, later saves
   // update it. An encrypted draft is sealed to the sender first; with no
@@ -608,7 +616,7 @@ export default function ComposePage() {
   }
 
   const handleSend = async () => {
-    if (plainNeedsConfirm || forwardPending || carryingFiles) return
+    if (!modeSettled || plainNeedsConfirm || forwardPending || carryingFiles) return
     if (!to || !subject || !body) {
       alert('Please fill in all required fields')
       return
@@ -878,13 +886,31 @@ export default function ComposePage() {
           <label className="block text-sm font-medium text-cloistr-text mb-3">
             Encryption
           </label>
+          {!modeSettled && !resuming && (settingFailed || settingIsSlow) && (
+            <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 text-sm text-cloistr-text">
+              <span className="flex-1">
+                {settingFailed
+                  ? 'We could not load your encryption setting. Choose here how to send this message.'
+                  : 'Your encryption setting is still loading. Wait for it, or choose here how to send this message.'}
+              </span>
+              {settingFailed && (
+                <button
+                  type="button"
+                  onClick={() => void reloadSetting()}
+                  className="min-h-[44px] px-4 border border-cloistr-border rounded-lg hover:bg-cloistr-bg-hover transition"
+                >
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
           <div className="space-y-3">
             <label className="flex items-start min-h-[44px] cursor-pointer">
               <input
                 type="radio"
                 name="encryption"
                 value="none"
-                checked={encryptionMode === 'none'}
+                checked={modeSettled && encryptionMode === 'none'}
                 onChange={() => chooseMode('none')}
                 className="mt-1 w-4 h-4 text-cloistr-primary"
               />
@@ -903,7 +929,7 @@ export default function ComposePage() {
                 type="radio"
                 name="encryption"
                 value="client"
-                checked={encryptionMode === 'client'}
+                checked={modeSettled && encryptionMode === 'client'}
                 onChange={() => canEncrypt && hasNip44 && chooseMode('client')}
                 disabled={!canEncrypt || !hasNip44}
                 className="mt-1 w-4 h-4 text-cloistr-primary"
@@ -1017,7 +1043,7 @@ export default function ComposePage() {
         <div className="flex items-center gap-3 flex-wrap">
           <button
             onClick={handleSend}
-            disabled={sendMutation.isPending || !to || !subject || !body || plainNeedsConfirm || forwardPending || carryingFiles}
+            disabled={sendMutation.isPending || !to || !subject || !body || !modeSettled || plainNeedsConfirm || forwardPending || carryingFiles}
             className="min-h-[44px] px-6 py-2 bg-cloistr-primary text-white font-medium rounded-lg hover:bg-cloistr-primary-hover disabled:opacity-50 disabled:cursor-not-allowed transition"
           >
             {sendMutation.isPending ? 'Sending...' : 'Send'}

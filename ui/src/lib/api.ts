@@ -56,6 +56,11 @@ const addAuthToken = (config: any) => {
   return config
 }
 
+let ending: Promise<boolean> = Promise.resolve(true)
+
+/** Whether Mail's server ended the session at the last sign-out on this page. */
+export const serverSessionEnded = () => ending
+
 /**
  * Ends this session on Mail's server. Call it before the token is cleared.
  * Not through axios: its 401 handler redirects, and this must never get in the
@@ -64,11 +69,12 @@ const addAuthToken = (config: any) => {
 export function endServerSession(): void {
   const token = localStorage.getItem('access_token')
   if (!token) return
-  void fetch(`${API_URL}/api/v1/auth/logout`, {
+  const answer = fetch(`${API_URL}/api/v1/auth/logout`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     keepalive: true,
-  }).catch(() => {})
+  }).then((r) => r.ok || r.status === 401, () => false)
+  ending = Promise.race([answer, new Promise<boolean>((done) => setTimeout(() => done(false), 10_000))])
 }
 
 api.interceptors.request.use(addAuthToken)
