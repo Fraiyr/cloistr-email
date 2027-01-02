@@ -210,6 +210,18 @@ curl http://cloistr-email:8080/ready
 
 ## Rollback Procedure
 
+**From a version with automatic retries to an older one:** messages still being
+retried stay in `outbound_queue` with their text, and the older version sends none
+of them and tells nobody. Look at them by hand first:
+
+```sql
+SELECT status, count(*), min(created_at) FROM outbound_queue
+WHERE status IN ('waiting', 'processing', 'held') GROUP BY status;
+```
+
+If there are any, let them finish or tell their senders before going back. Going
+forward again continues with whatever is left.
+
 ```bash
 # View deployment history
 kubectl rollout history deployment/cloistr-email-backend -n coldforge
