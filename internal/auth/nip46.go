@@ -342,113 +342,109 @@ func (h *NIP46Handler) SignEvent(ctx context.Context, userPubkey string, event *
 		return encryption.ErrNoSignerConnection
 	}
 
-	// Connect to relay
-	relay, err := nostr.RelayConnect(ctx, conn.RelayURL)
-	if err != nil {
-		return fmt.Errorf("failed to connect to relay: %w", err)
-	}
-	defer func() { _ = relay.Close() }()
-
-	clientPubkey, _ := nostr.GetPublicKey(conn.ClientPrivateKey)
-
-	// Prepare unsigned event for signing
-	unsignedEvent := map[string]interface{}{
+	unsigned, err := json.Marshal(map[string]interface{}{
 		"kind":       event.Kind,
 		"content":    event.Content,
 		"tags":       event.Tags,
 		"created_at": event.CreatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to encode event: %w", err)
 	}
-	unsignedJSON, _ := json.Marshal(unsignedEvent)
-
-	// Create sign_event request
-	requestID := generateRandomHex(16)
-	request := NIP46Request{
-		ID:     requestID,
-		Method: "sign_event",
-		Params: []string{string(unsignedJSON)},
+	result, err := h.askSigner(ctx, conn, "sign_event", string(unsigned))
+	if err != nil {
+		return err
 	}
+	var signedEvent nostr.Event
+	if err := json.Unmarshal([]byte(result), &signedEvent); err != nil {
+		return fmt.Errorf("failed to parse signed event: %w", err)
+	}
+	event.ID = signedEvent.ID
+	event.PubKey = signedEvent.PubKey
+	event.Sig = signedEvent.Sig
+	return nil
+}
 
-	requestJSON, _ := json.Marshal(request)
+// signerAnswerTime is how long a person's signer may take to answer.
+const signerAnswerTime = 30 * time.Second
 
-	// Encrypt
-	conversationKey, _ := nip44.GenerateConversationKey(conn.ClientPrivateKey, conn.BunkerPubkey)
-	encryptedContent, _ := nip44.Encrypt(string(requestJSON), conversationKey)
-
-	// Create and sign the request event
+// askSigner sends one NIP-46 request to the user's remote signer and waits for
+// its answer. What counts is the answer: it may come without the relay's OK.
+func (h *NIP46Handler) askSigner(ctx context.Context, conn *BunkerConnection, method string, params ...string) (string, error) {
+	conversationKey, err := nip44.GenerateConversationKey(conn.BunkerPubkey, conn.ClientPrivateKey)
+	if err != nil {
+		return "", fmt.Errorf("failed to derive the key shared with the signer: %w", err)
+	}
+	request := NIP46Request{ID: generateRandomHex(16), Method: method, Params: params}
+	requestJSON, err := json.Marshal(request)
+	if err != nil {
+		return "", fmt.Errorf("failed to encode request: %w", err)
+	}
+	content, err := nip44.Encrypt(string(requestJSON), conversationKey)
+	if err != nil {
+		return "", fmt.Errorf("failed to encrypt request: %w", err)
+	}
 	reqEvent := nostr.Event{
 		Kind:      24133,
-		PubKey:    clientPubkey,
-		CreatedAt: nostr.Timestamp(time.Now().Unix()),
+		CreatedAt: nostr.Now(),
 		Tags:      nostr.Tags{{"p", conn.BunkerPubkey}},
-		Content:   encryptedContent,
+		Content:   content,
 	}
-	if err := reqEvent.Sign(conn.ClientPrivateKey); err != nil {
-		// Matches the checked idiom already used at lines 321 and 490.
-		// An unsigned event is rejected by the relay, so swallowing this
-		// turned a knowable signing fault into a 30s wait for a reply
-		// that could never arrive.
-		return fmt.Errorf("failed to sign request event: %w", err)
+	if err := reqEvent.Sign(conn.ClientPrivateKey); err != nil { // sets PubKey
+		return "", fmt.Errorf("failed to sign request event: %w", err)
 	}
 
-	// Subscribe and publish
-	sub, _ := relay.Subscribe(ctx, nostr.Filters{{
+	ctx, cancel := context.WithTimeoutCause(ctx, signerAnswerTime, fmt.Errorf("the signer did not answer %s in time", method))
+	defer cancel()
+	relay, err := nostr.RelayConnect(ctx, conn.RelayURL)
+	if err != nil {
+		return "", fmt.Errorf("failed to connect to relay: %w", err)
+	}
+	defer func() { _ = relay.Close() }()
+	sub, err := relay.Subscribe(ctx, nostr.Filters{{
 		Kinds:   []int{24133},
 		Authors: []string{conn.BunkerPubkey},
-		Tags:    nostr.TagMap{"p": []string{clientPubkey}},
+		Tags:    nostr.TagMap{"p": []string{reqEvent.PubKey}},
 		Since:   &reqEvent.CreatedAt,
 	}})
+	if err != nil {
+		return "", fmt.Errorf("failed to subscribe at relay: %w", err)
+	}
 	defer sub.Unsub()
 
-	if err := relay.Publish(ctx, reqEvent); err != nil {
-		// Fail fast. Without this we fall through to the wait below and report a
-		// generic timeout ~30s later, hiding a cause that was knowable now.
-		return fmt.Errorf("failed to publish request to relay: %w", err)
-	}
-
-	// Wait for response
-	timeout := time.NewTimer(30 * time.Second)
-	defer timeout.Stop()
-
+	// Beside the wait: the answer can come before the OK, or instead of it.
+	published := make(chan error, 1)
+	go func() { published <- relay.Publish(ctx, reqEvent) }()
 	for {
 		select {
-		case responseEvent := <-sub.Events:
-			decrypted, err := nip44.Decrypt(responseEvent.Content, conversationKey)
-			if err != nil {
-				continue
+		case err := <-published:
+			if err != nil && !errors.Is(err, nostr.ErrNoOK) {
+				return "", fmt.Errorf("failed to publish request to relay: %w", err)
 			}
-
+		case ev, ok := <-sub.Events:
+			if !ok { // the relay hung up, or the time is over
+				if ctx.Err() != nil {
+					return "", context.Cause(ctx)
+				}
+				return "", errSignerRelayLost
+			}
 			var response NIP46Response
-			if err := json.Unmarshal([]byte(decrypted), &response); err != nil {
+			decrypted, err := nip44.Decrypt(ev.Content, conversationKey)
+			if err != nil || json.Unmarshal([]byte(decrypted), &response) != nil || response.ID != request.ID {
 				continue
 			}
-
-			if response.ID != requestID {
-				continue
-			}
-
 			if response.Error != "" {
-				return fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
+				return "", fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
 			}
-
-			// Parse the signed event
-			var signedEvent nostr.Event
-			if err := json.Unmarshal([]byte(response.Result), &signedEvent); err != nil {
-				return fmt.Errorf("failed to parse signed event: %w", err)
-			}
-
-			// Copy signed fields back
-			event.ID = signedEvent.ID
-			event.PubKey = signedEvent.PubKey
-			event.Sig = signedEvent.Sig
-
-			return nil
-		case <-timeout.C:
-			return fmt.Errorf("timeout waiting for signature")
+			return response.Result, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", context.Cause(ctx)
 		}
 	}
 }
+
+// errSignerRelayLost: the relay hung up before the signer's answer came.
+var errSignerRelayLost = errors.New("the connection to the signer's relay was lost before it answered")
 
 // EncryptContent encrypts content using NIP-44 via the bunker
 func (h *NIP46Handler) EncryptContent(ctx context.Context, userPubkey string, recipientPubkey string, plaintext string) (string, error) {
@@ -464,83 +460,7 @@ func (h *NIP46Handler) EncryptContent(ctx context.Context, userPubkey string, re
 		return "", encryption.ErrNoSignerConnection
 	}
 
-	relay, err := nostr.RelayConnect(ctx, conn.RelayURL)
-	if err != nil {
-		return "", fmt.Errorf("failed to connect to relay: %w", err)
-	}
-	defer func() { _ = relay.Close() }()
-
-	clientPubkey, _ := nostr.GetPublicKey(conn.ClientPrivateKey)
-
-	// Create nip44_encrypt request
-	requestID := generateRandomHex(16)
-	request := NIP46Request{
-		ID:     requestID,
-		Method: "nip44_encrypt",
-		Params: []string{recipientPubkey, plaintext},
-	}
-
-	requestJSON, _ := json.Marshal(request)
-	conversationKey, _ := nip44.GenerateConversationKey(conn.ClientPrivateKey, conn.BunkerPubkey)
-	encryptedContent, _ := nip44.Encrypt(string(requestJSON), conversationKey)
-
-	reqEvent := nostr.Event{
-		Kind:      24133,
-		PubKey:    clientPubkey,
-		CreatedAt: nostr.Timestamp(time.Now().Unix()),
-		Tags:      nostr.Tags{{"p", conn.BunkerPubkey}},
-		Content:   encryptedContent,
-	}
-	if err := reqEvent.Sign(conn.ClientPrivateKey); err != nil {
-		// Matches the checked idiom already used at lines 321 and 490.
-		// An unsigned event is rejected by the relay, so swallowing this
-		// turned a knowable signing fault into a 30s wait for a reply
-		// that could never arrive.
-		return "", fmt.Errorf("failed to sign request event: %w", err)
-	}
-
-	sub, _ := relay.Subscribe(ctx, nostr.Filters{{
-		Kinds:   []int{24133},
-		Authors: []string{conn.BunkerPubkey},
-		Tags:    nostr.TagMap{"p": []string{clientPubkey}},
-		Since:   &reqEvent.CreatedAt,
-	}})
-	defer sub.Unsub()
-
-	if err := relay.Publish(ctx, reqEvent); err != nil {
-		// Fail fast. Without this we fall through to the wait below and report a
-		// generic timeout ~30s later, hiding a cause that was knowable now.
-		return "", fmt.Errorf("failed to publish request to relay: %w", err)
-	}
-
-	timeout := time.NewTimer(30 * time.Second)
-	defer timeout.Stop()
-
-	for {
-		select {
-		case responseEvent := <-sub.Events:
-			decrypted, err := nip44.Decrypt(responseEvent.Content, conversationKey)
-			if err != nil {
-				continue
-			}
-
-			var response NIP46Response
-			if err := json.Unmarshal([]byte(decrypted), &response); err != nil {
-				continue
-			}
-
-			if response.ID == requestID {
-				if response.Error != "" {
-					return "", fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
-				}
-				return response.Result, nil
-			}
-		case <-timeout.C:
-			return "", fmt.Errorf("timeout waiting for encryption")
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
+	return h.askSigner(ctx, conn, "nip44_encrypt", recipientPubkey, plaintext)
 }
 
 // DecryptContent decrypts content using NIP-44 via the bunker
@@ -557,81 +477,7 @@ func (h *NIP46Handler) DecryptContent(ctx context.Context, userPubkey string, se
 		return "", encryption.ErrNoSignerConnection
 	}
 
-	relay, err := nostr.RelayConnect(ctx, conn.RelayURL)
-	if err != nil {
-		return "", fmt.Errorf("failed to connect to relay: %w", err)
-	}
-	defer func() { _ = relay.Close() }()
-
-	clientPubkey, _ := nostr.GetPublicKey(conn.ClientPrivateKey)
-
-	// Create nip44_decrypt request
-	requestID := generateRandomHex(16)
-	request := NIP46Request{
-		ID:     requestID,
-		Method: "nip44_decrypt",
-		Params: []string{senderPubkey, ciphertext},
-	}
-
-	requestJSON, _ := json.Marshal(request)
-	conversationKey, _ := nip44.GenerateConversationKey(conn.ClientPrivateKey, conn.BunkerPubkey)
-	encryptedContent, _ := nip44.Encrypt(string(requestJSON), conversationKey)
-
-	reqEvent := nostr.Event{
-		Kind:      24133,
-		PubKey:    clientPubkey,
-		CreatedAt: nostr.Timestamp(time.Now().Unix()),
-		Tags:      nostr.Tags{{"p", conn.BunkerPubkey}},
-		Content:   encryptedContent,
-	}
-	if err := reqEvent.Sign(conn.ClientPrivateKey); err != nil {
-		// Matches the checked idiom already used at lines 321 and 490.
-		// An unsigned event is rejected by the relay, so swallowing this
-		// turned a knowable signing fault into a 30s wait for a reply
-		// that could never arrive.
-		return "", fmt.Errorf("failed to sign request event: %w", err)
-	}
-
-	sub, _ := relay.Subscribe(ctx, nostr.Filters{{
-		Kinds:   []int{24133},
-		Authors: []string{conn.BunkerPubkey},
-		Tags:    nostr.TagMap{"p": []string{clientPubkey}},
-		Since:   &reqEvent.CreatedAt,
-	}})
-	defer sub.Unsub()
-
-	if err := relay.Publish(ctx, reqEvent); err != nil {
-		return "", fmt.Errorf("failed to publish request to relay: %w", err)
-	}
-
-	timeout := time.NewTimer(30 * time.Second)
-	defer timeout.Stop()
-
-	for {
-		select {
-		case responseEvent := <-sub.Events:
-			decrypted, err := nip44.Decrypt(responseEvent.Content, conversationKey)
-			if err != nil {
-				continue
-			}
-
-			var response NIP46Response
-			if err := json.Unmarshal([]byte(decrypted), &response); err != nil {
-				continue
-			}
-
-			if response.ID == requestID {
-				if response.Error != "" {
-					return "", fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
-				}
-				return response.Result, nil
-			}
-		case <-timeout.C:
-			return "", fmt.Errorf("timeout waiting for decryption")
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
+	return h.askSigner(ctx, conn, "nip44_decrypt", senderPubkey, ciphertext)
 }
 
 // GetUserPublicKey returns the user's public key (same as userID in Nostr)
