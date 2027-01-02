@@ -232,9 +232,6 @@ export async function resolveClientRecipients(
  * sent". Only these may offer the user a plaintext send instead.
  */
 export const ENCRYPTION_REFUSAL_CODES = new Set([
-  'SERVER_ENCRYPTION_FAILED',
-  'SERVER_ENCRYPTION_ONE_RECIPIENT',
-  'SERVER_ENCRYPTION_NO_ATTACHMENTS',
   'RECIPIENT_NOT_ENCRYPTED',
   'CLIENT_MODE_BCC_UNSUPPORTED',
 ])

@@ -336,7 +336,6 @@ export interface UserInfo {
   npub: string
   pubkey: string
   email?: string
-  has_nip46?: boolean
   preferred_encryption_mode?: EncryptionMode
 }
 
@@ -591,10 +590,8 @@ export const encryptionAPI = {
   getCapabilities: () =>
     api.get<{
       npub: string
-      has_nip46: boolean
-      preferred_mode: EncryptionMode
-      can_server_encrypt: boolean
-      can_server_decrypt: boolean
+      /** 'server' is a choice made before that way was taken out. */
+      preferred_mode: EncryptionMode | 'server'
     }>('/encryption/capabilities'),
 
   // Set preferred encryption mode

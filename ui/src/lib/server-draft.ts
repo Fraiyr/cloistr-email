@@ -4,7 +4,7 @@
  * Builds and opens server-side drafts (POST/PUT /api/v2/email/drafts).
  *
  * An unencrypted draft is stored as written, like an unencrypted sent copy.
- * An encrypted draft (client or server mode) is sealed here to the user's own
+ * An encrypted draft is sealed here to the user's own
  * key with the body envelope, the real subject inside as a protected header,
  * so the server never holds its plaintext. With no signer able to do that the
  * draft is not sent to the server at all; the local autosave still keeps it.

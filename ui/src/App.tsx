@@ -9,7 +9,6 @@ import ContactsPage from './routes/ContactsPage'
 import SettingsPage from './routes/SettingsPage'
 import FiltersPage from './routes/FiltersPage'
 import Layout from './components/Layout'
-import { useSignerBunkerBootstrap } from './hooks/useSignerBunkerBootstrap'
 import { useActiveKeyReScope } from './hooks/useActiveKeyReScope'
 import { useRelayReconnect } from './hooks/useRelayReconnect'
 import { useRef } from 'react'
@@ -36,10 +35,6 @@ function clearAllAuthState() {
 function App() {
   const { isAuthenticated, loading } = useBackendAuth()
   const authed = isAuthenticated()
-
-  // Bootstrap signer↔mail NIP-46 connection for signer-session users.
-  // Runs once after auth is confirmed; no-ops for bunker/NIP-07 users.
-  useSignerBunkerBootstrap(authed)
 
   // Re-scope backend session and flush mailbox cache when the active key changes.
   useActiveKeyReScope()

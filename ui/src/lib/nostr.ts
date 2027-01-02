@@ -219,40 +219,7 @@ export function nip07EnvelopeSigner() {
 /**
  * Encryption mode for email sending
  */
-export type EncryptionMode = 'none' | 'server' | 'client'
-
-/**
- * Determine the best encryption mode based on available capabilities
- */
-export function getAvailableEncryptionModes(): EncryptionMode[] {
-  const modes: EncryptionMode[] = ['none']
-
-  // Server-side encryption is always available if authenticated
-  modes.push('server')
-
-  // Client-side encryption requires NIP-07 extension with encryption support
-  if (hasNip44Support() || hasNip04Support()) {
-    modes.push('client')
-  }
-
-  return modes
-}
-
-/**
- * Get a human-readable description of an encryption mode
- */
-export function getEncryptionModeDescription(mode: EncryptionMode): string {
-  switch (mode) {
-    case 'none':
-      return 'No encryption - message sent in plaintext'
-    case 'server':
-      return 'Server-side encryption - encrypted using your bunker connection'
-    case 'client':
-      return 'Client-side encryption - encrypted locally, server never sees plaintext'
-    default:
-      return 'Unknown encryption mode'
-  }
-}
+export type EncryptionMode = 'none' | 'client'
 
 /**
  * Convert hex pubkey to npub format

@@ -41,7 +41,8 @@ let holdSave: Promise<void> | null = null
 
 vi.mock('@cloistr/auth', async (orig) => ({
   ...(await orig<typeof import('@cloistr/auth')>()),
-  useNostrAuth: () => ({ signer: null }),
+  // Able to encrypt, so the encrypted mode can be chosen; sealing is mocked below.
+  useNostrAuth: () => ({ signer: { getPublicKey: async () => 'cd'.repeat(32), nip44Encrypt: async () => 'x', nip44Decrypt: async () => 'x' } }),
 }))
 vi.mock('../lib/server-draft', async (orig) => ({
   ...(await orig<typeof import('../lib/server-draft')>()),
@@ -188,9 +189,9 @@ describe('server drafts: encryption mode', () => {
     await waitFor(() => expect(created).toHaveLength(1), WAIT)
     expect(created[0]).toMatchObject({ encryption_mode: 'none', body: 'secret plan' })
 
-    await waitFor(() => expect((screen.getByDisplayValue('server') as HTMLInputElement).disabled).toBe(false), WAIT)
+    await waitFor(() => expect((screen.getByDisplayValue('client') as HTMLInputElement).disabled).toBe(false), WAIT)
     const switchedAt = Date.now()
-    fireEvent.click(screen.getByDisplayValue('server'))
+    fireEvent.click(screen.getByDisplayValue('client'))
     await waitFor(() => expect(updated.length).toBeGreaterThan(0), WAIT)
     // Not on the 3 s typing debounce: the plaintext copy is replaced now.
     expect(Date.now() - switchedAt).toBeLessThan(1500)
@@ -202,8 +203,8 @@ describe('server drafts: encryption mode', () => {
     await renderAt('/compose')
     fireEvent.change(screen.getByPlaceholderText('recipient@example.com'), { target: { value: 'bob@cloistr.xyz' } })
     fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'secret plan' } })
-    await waitFor(() => expect((screen.getByDisplayValue('server') as HTMLInputElement).disabled).toBe(false), WAIT)
-    fireEvent.click(screen.getByDisplayValue('server'))
+    await waitFor(() => expect((screen.getByDisplayValue('client') as HTMLInputElement).disabled).toBe(false), WAIT)
+    fireEvent.click(screen.getByDisplayValue('client'))
     await waitFor(() => expect(created).toHaveLength(1), WAIT)
     expect(created[0]).toMatchObject({ encryption_mode: 'client', body: 'SEALED' })
     expect(everySavedBody()).not.toContain('secret plan')
@@ -218,8 +219,8 @@ describe('server drafts: encryption mode', () => {
     fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'secret plan' } })
     await waitFor(() => expect(created).toHaveLength(1), WAIT)
 
-    await waitFor(() => expect((screen.getByDisplayValue('server') as HTMLInputElement).disabled).toBe(false), WAIT)
-    fireEvent.click(screen.getByDisplayValue('server'))
+    await waitFor(() => expect((screen.getByDisplayValue('client') as HTMLInputElement).disabled).toBe(false), WAIT)
+    fireEvent.click(screen.getByDisplayValue('client'))
     await waitFor(() => expect(updated.length).toBeGreaterThan(0), WAIT)
     const last = updated[updated.length - 1]
     expect(last.id).toBe('srv-1')

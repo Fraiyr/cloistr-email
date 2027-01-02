@@ -46,20 +46,18 @@ describe('buildServerDraft', () => {
     })
   })
 
-  for (const mode of ['client', 'server'] as const) {
-    it(`seals a ${mode}-mode draft to the user only, subject inside`, async () => {
-      const me = keySigner()
-      const req = await buildServerDraft({ ...draft, encryptionMode: mode }, me.signer)
-      expect(req).not.toBeNull()
-      expect(req!.encryption_mode).toBe('client')
-      expect(req!.subject).toBe('Encrypted message')
-      expect(req!.body).not.toContain('4.2M')
-      expect(req!.body).not.toContain('Merger')
-      const env = JSON.parse(req!.body)
-      expect(env.type).toBe('body')
-      expect(Object.keys(env.keys)).toEqual([me.pk])
-    })
-  }
+  it('seals an encrypted draft to the user only, subject inside', async () => {
+    const me = keySigner()
+    const req = await buildServerDraft({ ...draft, encryptionMode: 'client' }, me.signer)
+    expect(req).not.toBeNull()
+    expect(req!.encryption_mode).toBe('client')
+    expect(req!.subject).toBe('Encrypted message')
+    expect(req!.body).not.toContain('4.2M')
+    expect(req!.body).not.toContain('Merger')
+    const env = JSON.parse(req!.body)
+    expect(env.type).toBe('body')
+    expect(Object.keys(env.keys)).toEqual([me.pk])
+  })
 
   it('keeps an encrypted draft local when there is no signer', async () => {
     expect(await buildServerDraft({ ...draft, encryptionMode: 'client' }, null)).toBeNull()

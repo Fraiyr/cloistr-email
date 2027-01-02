@@ -100,7 +100,7 @@ vi.mock('../lib/api', async (orig) => ({
         const config = { headers: new AxiosHeaders() }
         throw new AxiosError('Request failed with status code 400', 'ERR_BAD_REQUEST', config, null, {
           status: 400, statusText: 'Bad Request', headers: {}, config,
-          data: { code: 'SERVER_ENCRYPTION_FAILED', message: 'encryption failed, so the message was NOT sent' },
+          data: { code: 'RECIPIENT_NOT_ENCRYPTED', message: 'encryption failed, so the message was NOT sent' },
         })
       }
       return { data: { status: 'pending' } }
@@ -110,7 +110,7 @@ vi.mock('../lib/api', async (orig) => ({
     delete: async () => ({ data: {} }),
   },
   encryptionAPI: {
-    getCapabilities: async () => ({ data: { preferred_mode: 'none', has_nip46: false } }),
+    getCapabilities: async () => ({ data: { preferred_mode: 'none' } }),
   },
   keyAPI: {
     discover: async (email: string) => ({
@@ -268,17 +268,6 @@ describe('wider rules', () => {
     expect(sent).toHaveLength(0)
   })
 
-  it('server mode on a reply to encrypted mail warns that the subject is readable', async () => {
-    await open('/compose?reply=orig-enc')
-    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
-    await waitFor(() => expect(radio('server').disabled).toBe(false), { timeout: 3000 })
-    fireEvent.click(radio('server'))
-    expect(radio('server').checked).toBe(true)
-    expect(screen.getByRole('alert').textContent).toMatch(/not the subject/)
-    expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByRole('button', { name: 'Send with a readable subject anyway' })).toBeTruthy()
-  })
-
   it('a confirm is asked again after any change of mode', async () => {
     await open('/compose?reply=orig-enc')
     await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
@@ -303,16 +292,15 @@ describe('wider rules', () => {
     expect(JSON.stringify(Object.assign({}, localStorage))).not.toContain('private answer')
   })
 
-  it('server mode: a confirmed readable subject does not let the refusal fallback send in clear', async () => {
+  it('a refused encrypted reply does not go out in clear at the first press', async () => {
     refuseEncrypted = true
     await open('/compose?reply=orig-enc')
-    await waitFor(() => expect(radio('server').disabled).toBe(false), { timeout: 3000 })
+    await waitFor(() => expect(radio('client').disabled).toBe(false), { timeout: 3000 })
     fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'my answer' } })
-    fireEvent.click(radio('server'))
-    fireEvent.click(screen.getByRole('button', { name: 'Send with a readable subject anyway' }))
+    await waitFor(() => expect(radio('client').checked).toBe(true), { timeout: 3000 })
     fireEvent.click(screen.getByText('Send'))
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000 })
-    expect(sent[0].encryption_mode).toBe('server')
+    expect(sent[0].encryption_mode).toBe('client')
     const fallback = await screen.findByRole('button', { name: /^send without encryption$/i }, { timeout: 3000 })
     fireEvent.click(fallback)
     await new Promise((r) => setTimeout(r, 300))

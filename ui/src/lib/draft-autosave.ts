@@ -144,6 +144,8 @@ export function loadDraft(key: string): ComposeDraft | null {
     ) {
       return null
     }
+    // Saved by a page from before encryption on our server was taken out.
+    if ((d.encryptionMode as string) === 'server') d.encryptionMode = 'client'
     return d
   } catch {
     return null

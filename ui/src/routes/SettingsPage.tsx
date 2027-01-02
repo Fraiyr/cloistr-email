@@ -4,6 +4,10 @@ import { encryptionAPI, keyAPI } from '../lib/api'
 import { SIGNATURE, readSignature, writePref } from '../lib/account-prefs'
 import type { EncryptionMode } from '../lib/nostr'
 import OldEncryptNotice from '../components/OldEncryptNotice'
+import ServerModeGoneNotice from '../components/ServerModeGoneNotice'
+
+/** Whoever had chosen encryption on our server, which is gone, starts encrypted. */
+const startMode = (stored: EncryptionMode | 'server'): EncryptionMode => (stored === 'server' ? 'client' : stored)
 
 export default function SettingsPage() {
   const [encryptionMethod, setEncryptionMethod] = useState<EncryptionMode>('none')
@@ -19,7 +23,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (capResponse?.data?.preferred_mode) {
-      setEncryptionMethod(capResponse.data.preferred_mode)
+      setEncryptionMethod(startMode(capResponse.data.preferred_mode))
     }
   }, [capResponse])
 
@@ -59,6 +63,7 @@ export default function SettingsPage() {
 
         <div className="space-y-4">
           <OldEncryptNotice inSettings />
+          <ServerModeGoneNotice />
           <div>
             <label className="block text-sm font-medium text-cloistr-text mb-1">
               Encryption Method
@@ -69,14 +74,8 @@ export default function SettingsPage() {
               className="min-h-[44px] max-w-full px-3 py-2 border border-cloistr-border rounded"
             >
               <option value="none">None (ordinary email)</option>
-              <option value="server">On our server, with your signer app: our server sees the text for a moment</option>
               <option value="client">In your browser: only you and the recipient can read it (recommended)</option>
             </select>
-            {capResponse?.data && !capResponse.data.has_nip46 && encryptionMethod === 'server' && (
-              <p className="mt-1 text-xs text-cloistr-warning">
-                For this, your signer has to be connected to our server. It is not connected now.
-              </p>
-            )}
             <p className="mt-1 text-xs text-cloistr-text-muted">
               New messages start with this method. You can change it for each message.
             </p>
@@ -124,24 +123,6 @@ export default function SettingsPage() {
               {publicKey}
             </div>
           )}
-          {capResponse?.data && (
-            <div className="mt-3 text-sm text-cloistr-text-muted space-y-1">
-              <div>
-                Your signer’s connection to our server:{' '}
-                <span
-                  className={
-                    capResponse.data.has_nip46 ? 'text-cloistr-success' : 'text-cloistr-warning'
-                  }
-                >
-                  {capResponse.data.has_nip46 ? 'Connected' : 'Not connected'}
-                </span>
-              </div>
-              <div>
-                Our server can encrypt for you:{' '}
-                <span>{capResponse.data.can_server_encrypt ? 'Yes' : 'No'}</span>
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="mt-6 flex items-center space-x-3">
@@ -156,7 +137,7 @@ export default function SettingsPage() {
             onClick={() => {
               // Reset to loaded values
               if (capResponse?.data?.preferred_mode) {
-                setEncryptionMethod(capResponse.data.preferred_mode)
+                setEncryptionMethod(startMode(capResponse.data.preferred_mode))
               }
               setSignature(readSignature())
               setSaveMsg(null)

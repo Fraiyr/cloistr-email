@@ -92,7 +92,7 @@ afterEach(cleanup)
 // The page now offers "Send without encryption" as an explicit second step. It
 // never falls back on its own, and it is offered only for encryption refusals.
 
-async function compose(mode: 'server' | 'client', cc?: string) {
+async function compose(mode: 'client', cc?: string) {
   const { default: ComposePage } = await import('./ComposePage')
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -115,14 +115,14 @@ async function compose(mode: 'server' | 'client', cc?: string) {
 }
 
 describe('send without encryption after a refusal', () => {
-  for (const code of ['SERVER_ENCRYPTION_FAILED', 'SERVER_ENCRYPTION_ONE_RECIPIENT', 'SERVER_ENCRYPTION_NO_ATTACHMENTS', 'RECIPIENT_NOT_ENCRYPTED']) {
+  for (const code of ['RECIPIENT_NOT_ENCRYPTED', 'CLIENT_MODE_BCC_UNSUPPORTED']) {
     it(`offers it after ${code}, and sends plaintext only when clicked`, async () => {
       sendRefusal = { code, message: 'encryption failed, so the message was NOT sent' }
-      await compose('server')
+      await compose('client')
       await screen.findByText(/the message was NOT sent/)
       const plain = await screen.findByRole('button', { name: /send without encryption/i })
       expect(sent).toHaveLength(1) // nothing resent on its own
-      expect(sent[0].encryption_mode).toBe('server')
+      expect(sent[0].encryption_mode).toBe('client')
 
       fireEvent.click(plain)
       await waitFor(() => expect(sent).toHaveLength(2), { timeout: 3000 })
@@ -147,7 +147,7 @@ describe('send without encryption after a refusal', () => {
 
   it('is not offered for errors that are not about encryption', async () => {
     sendRefusal = { code: 'HEADER_INJECTION', message: 'subject must not contain line breaks' }
-    await compose('server')
+    await compose('client')
     await screen.findByText(/subject must not contain line breaks/)
     expect(screen.queryByRole('button', { name: /send without encryption/i })).toBeNull()
   })
