@@ -34,14 +34,10 @@ func TestReferencesFoldedForLongChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Sign with the library and the transport's own options, so this checks
-	// folding against DKIM canonicalisation independently of Sign's header
-	// assembly (fixed separately in !240).
-	var sb bytes.Buffer
-	if err := dkim.Sign(&sb, bytes.NewReader(raw), signer.options); err != nil {
-		t.Fatalf("dkim sign: %v", err)
+	signed, err := signer.Sign(raw) // as every outgoing mail is signed
+	if err != nil {
+		t.Fatal(err)
 	}
-	signed := sb.Bytes()
 
 	hdr, _ := headerBlock(signed)
 	for i, line := range strings.Split(hdr, "\r\n") {

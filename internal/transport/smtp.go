@@ -522,11 +522,6 @@ var headerBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 
 func headerSafe(v string) string { return headerBreaks.Replace(v) }
 
-// messageIDs turns In-Reply-To / References input into bare message ids,
-// ready to be wrapped in one pair of angle brackets. Callers pass ids as
-// stored, which may already carry brackets, or several ids in one string.
-// Anything that is not a single id-left@id-right token is dropped, and an id
-// given twice is kept once, first place wins.
 // maxFoldedLine is the target length of one header line. RFC 5322 asks for
 // 78 and forbids more than 998; a long References chain on one line passes
 // 998 after 15-20 replies, and servers then refuse the mail or re-wrap it,
@@ -554,6 +549,11 @@ func foldIDHeader(name string, ids []string) string {
 	return b.String()
 }
 
+// messageIDs turns In-Reply-To / References input into bare message ids,
+// ready to be wrapped in one pair of angle brackets. Callers pass ids as
+// stored, which may already carry brackets, or several ids in one string.
+// Anything that is not a single id-left@id-right token is dropped, and an id
+// given twice is kept once, first place wins.
 func messageIDs(vs ...string) []string {
 	var out []string
 	seen := map[string]bool{}
