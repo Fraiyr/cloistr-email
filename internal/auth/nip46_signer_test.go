@@ -90,9 +90,6 @@ func (s signerRelay) start(t *testing.T) (*NIP46Handler, string) {
 				}
 				say("EVENT", subID, reply)
 				if s.atRequest == "answer, no ok, hang up" {
-					// go-nostr hands an event over in a goroutine of its own, and
-					// drops it if the connection ends in the same instant.
-					time.Sleep(200 * time.Millisecond)
 					return
 				}
 			}
