@@ -58,6 +58,11 @@ func (a *AddressStoreAdapter) ListByNpub(ctx context.Context, npub string) ([]*i
 	return out, nil
 }
 
+// Suspended reports whether cloistr-me has suspended the npub's account.
+func (a *AddressStoreAdapter) Suspended(ctx context.Context, npub string) (bool, error) {
+	return a.db.AccountSuspended(ctx, npub)
+}
+
 // GetByEmail retrieves a unified address by email
 func (a *AddressStoreAdapter) GetByEmail(ctx context.Context, email string) (*identity.UnifiedAddress, error) {
 	addr, err := a.db.GetAddressByEmail(ctx, email)

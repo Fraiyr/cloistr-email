@@ -87,6 +87,9 @@ type AddressStore interface {
 	// Update updates an existing unified address
 	Update(ctx context.Context, addr *UnifiedAddress) error
 
+	// Suspended reports whether cloistr-me has suspended the npub's account.
+	Suspended(ctx context.Context, npub string) (bool, error)
+
 	// LocalPartExists checks if a local part is already taken
 	LocalPartExists(ctx context.Context, localPart string) (bool, error)
 }
@@ -126,10 +129,42 @@ func (s *Service) WithVerifier(verifier AddressVerifier) *Service {
 	return s
 }
 
-// ValidateSender checks if a sender is allowed to send email.
-// Returns an error if the sender doesn't have a verified unified address.
-// If a verifier is configured, also validates ownership via cloistr-me API.
+// Suspended reports whether cloistr-me has suspended the npub's account. Such an
+// account may not send; it goes on receiving and reading.
+func (s *Service) Suspended(ctx context.Context, npub string) (bool, error) {
+	return s.store.Suspended(ctx, npub)
+}
+
+// mayNotSend is the error for a suspended account. It asks the shared database,
+// never cloistr-me's API, so it also holds while cloistr-me is down. When the
+// database does not answer, nothing is sent.
+func (s *Service) mayNotSend(ctx context.Context, npub string) error {
+	suspended, err := s.Suspended(ctx, npub)
+	if err != nil {
+		return fmt.Errorf("failed to check for a suspension: %w", err)
+	}
+	if suspended {
+		return ErrAccountSuspended
+	}
+	return nil
+}
+
+// ValidateSender returns the primary address if npub may send from it.
 func (s *Service) ValidateSender(ctx context.Context, npub string) (*UnifiedAddress, error) {
+	addr, err := s.ValidateReader(ctx, npub)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.mayNotSend(ctx, npub); err != nil {
+		return nil, err
+	}
+	return addr, nil
+}
+
+// ValidateReader checks that npub has a verified unified address, which is what
+// reading mail takes, and returns the primary one.
+// If a verifier is configured, also validates ownership via cloistr-me API.
+func (s *Service) ValidateReader(ctx context.Context, npub string) (*UnifiedAddress, error) {
 	addr, err := s.store.GetByNpub(ctx, npub)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lookup sender: %w", err)
@@ -213,6 +248,9 @@ func (s *Service) ResolveFromAddress(ctx context.Context, npub, fromAddress stri
 		}
 	}
 
+	if err := s.mayNotSend(ctx, npub); err != nil {
+		return nil, err
+	}
 	return match, nil
 }
 

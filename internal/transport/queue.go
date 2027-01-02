@@ -122,8 +122,8 @@ func NewOutboundQueue(db *sql.DB, logger *zap.Logger) *OutboundQueue {
 	return &OutboundQueue{db: db, logger: logger, poll: queuePoll, drain: drainTime}
 }
 
-// OnRefused sets what is called for each recipient given up on because of an
-// answer or its absence, never for one who may have the message.
+// OnRefused sets what is called for each recipient given up on because of their
+// mail server's answer or its absence, never for one who may have the message.
 func (q *OutboundQueue) OnRefused(f func(ctx context.Context, msg *QueuedMessage, address string, err error)) {
 	q.onRefused = f
 }
@@ -312,7 +312,7 @@ func (q *OutboundQueue) finish(ctx context.Context, m *QueuedMessage, missed []N
 
 	if q.onRefused != nil {
 		for _, r := range over {
-			if !errors.Is(r.Err, ErrNotKnown) {
+			if !errors.Is(r.Err, ErrNotKnown) && !errors.Is(r.Err, ErrSenderSuspended) && !errors.Is(r.Err, ErrNotTried) {
 				q.onRefused(ctx, m, r.Address, r.Err)
 			}
 		}

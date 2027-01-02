@@ -15,6 +15,9 @@ var (
 	// ErrAddressOwnershipMismatch is returned when cloistr-me reports the pubkey doesn't own the address
 	ErrAddressOwnershipMismatch = errors.New("address ownership verification failed: pubkey does not own this address")
 
+	// ErrAccountSuspended is returned when a suspended account tries to send
+	ErrAccountSuspended = errors.New("account is suspended")
+
 	// ErrNpubAlreadyRegistered is returned when npub already has an address
 	ErrNpubAlreadyRegistered = errors.New("npub already has a registered address")
 

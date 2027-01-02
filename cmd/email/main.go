@@ -283,7 +283,7 @@ func main() {
 	queueDone := make(chan struct{})
 	go func() {
 		defer close(queueDone)
-		outboundQueue.Run(subscriberCtx, smtpTransport.SendQueued)
+		outboundQueue.Run(subscriberCtx, emailSvc.SendWaiting(smtpTransport.SendQueued))
 	}()
 
 	// Detection ladder: the send gate answers "may this account send now?" from

@@ -38,6 +38,7 @@ func TestSenderMustOwnTheAddressNow(t *testing.T) {
 		is_primary BOOLEAN NOT NULL DEFAULT FALSE, nip05_active BOOLEAN NOT NULL DEFAULT FALSE,
 		CONSTRAINT addresses_unique_username UNIQUE (username, domain),
 		CONSTRAINT username_lowercase CHECK (username = LOWER(username)))`)
+	exec(`CREATE TABLE public.users (pubkey CHAR(64) PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)`)
 	ann, ben, nobody := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
 	add := func(name, domain, owner string, primary bool) {
 		exec(`INSERT INTO addresses (username, domain, pubkey, is_primary) VALUES ($1, $2, $3, $4)`, name, domain, owner, primary)
@@ -63,6 +64,22 @@ func TestSenderMustOwnTheAddressNow(t *testing.T) {
 		}
 	}
 
+	may(ann, "", "ann@cloistr.xyz") // nobody has a users row yet
+
+	// Suspended by cloistr-me: no address of hers sends, others are not
+	// touched, her mail still arrives and can be read, until it is lifted.
+	exec(`INSERT INTO public.users VALUES ($1, false), ($2, true)`, ann, ben)
+	for _, from := range []string{"", "ann@cloistr.xyz", "ann-alias@cloistr.xyz", "shop@other.example"} {
+		mayNot(ann, from, identity.ErrAccountSuspended)
+	}
+	may(ben, "", "ben@cloistr.xyz")
+	if a, err := db.GetAddressByEmail(ctx, "ann@cloistr.xyz"); err != nil || a == nil {
+		t.Errorf("receiving: %v, %v", a, err)
+	}
+	if _, err := svc.ValidateReader(ctx, ann); err != nil {
+		t.Errorf("reading: %v", err)
+	}
+	exec(`UPDATE public.users SET enabled = true WHERE pubkey = $1`, ann)
 	may(ann, "", "ann@cloistr.xyz")
 	may(ann, "ann-alias@cloistr.xyz", "ann-alias@cloistr.xyz")
 	may(ann, "ANN@cloistr.xyz", "ann@cloistr.xyz")

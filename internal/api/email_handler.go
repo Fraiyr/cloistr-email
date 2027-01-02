@@ -197,6 +197,8 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		case stderrors.Is(err, identity.ErrFromAddressMismatch),
 			stderrors.Is(err, identity.ErrAddressOwnershipMismatch):
 			errors.Forbidden("SENDER_ADDRESS_MISMATCH", err.Error()).WriteResponse(w)
+		case stderrors.Is(err, identity.ErrAccountSuspended):
+			errors.Forbidden("ACCOUNT_SUSPENDED", "This account is suspended, so it cannot send.").WriteResponse(w)
 		// Anonymous identities are receive-only — a permanent 403, not a retry.
 		case stderrors.Is(err, email.ErrSendNotPermitted):
 			errors.Forbidden("SEND_NOT_PERMITTED", err.Error()).WriteResponse(w)

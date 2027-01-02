@@ -428,6 +428,19 @@ func (db *PostgreSQL) GetAccountCreatedAt(ctx context.Context, pubkey string) (t
 	return created, true, nil
 }
 
+// AccountSuspended reports whether cloistr-me has suspended the account on the
+// whole platform. Without a users row (cloistr-me writes it on first sign-in)
+// nobody has suspended it.
+func (db *PostgreSQL) AccountSuspended(ctx context.Context, pubkey string) (bool, error) {
+	var suspended bool
+	err := db.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.users WHERE pubkey = $1 AND NOT enabled)`, pubkey).Scan(&suspended)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the account's state: %w", err)
+	}
+	return suspended, nil
+}
+
 // EnsureMailbox returns the mailbox for pubkey, creating it if absent.
 //
 // Mailbox creation is deliberately implicit: the authority on whether someone

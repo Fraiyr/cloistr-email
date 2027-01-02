@@ -62,6 +62,11 @@ var (
 	// took it. Neither another server nor a later try may be used: the recipient
 	// could get it twice.
 	ErrNotKnown = errors.New("the mail server did not confirm the message")
+
+	// ErrSenderSuspended and ErrNotTried: no mail server was asked. The sender's
+	// account may not send, or nobody could tell whether it may.
+	ErrSenderSuspended = errors.New("the sender's account is suspended")
+	ErrNotTried        = errors.New("not tried")
 )
 
 // maxConversation limits an SMTP conversation whose caller set no time limit.
@@ -161,6 +166,9 @@ func submitData(client *smtp.Client, message []byte) error {
 	return nil
 }
 
+// NotSent is the result of an attempt that reached nobody because of err.
+func NotSent(to []string, err error) []NotDelivered { return notDelivered(to, err) }
+
 func notDelivered(to []string, err error) []NotDelivered {
 	out := make([]NotDelivered, len(to))
 	for i, a := range to {
@@ -177,6 +185,10 @@ func Reason(err error) (text string, later bool) {
 	switch {
 	case errors.Is(err, ErrNotKnown):
 		return "their mail server did not confirm it. It may have arrived. Ask before you send it again", false
+	case errors.Is(err, ErrSenderSuspended):
+		return "your account is suspended, so it cannot send", false
+	case errors.Is(err, ErrNotTried):
+		return "Cloistr Mail could not send it", true
 	case errors.Is(err, encryption.ErrNotPublic):
 		return "their domain names a mail server that cannot be reached from the internet", false
 	case errors.Is(err, errTLSPolicy):

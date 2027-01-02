@@ -545,7 +545,7 @@ func (s *Service) PeekEmail(ctx context.Context, userNpub, emailID string) (*Get
 
 func (s *Service) getEmail(ctx context.Context, userNpub, emailID string, markRead bool) (*GetEmailResult, error) {
 	// Validate user
-	_, err := s.identitySvc.ValidateSender(ctx, userNpub)
+	_, err := s.identitySvc.ValidateReader(ctx, userNpub)
 	if err != nil {
 		return nil, fmt.Errorf("user validation failed: %w", err)
 	}

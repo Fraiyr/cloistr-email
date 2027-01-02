@@ -40,6 +40,7 @@ func (s staticAddressStore) Create(ctx context.Context, addr *identity.UnifiedAd
 func (s staticAddressStore) Update(ctx context.Context, addr *identity.UnifiedAddress) error {
 	return nil
 }
+func (s staticAddressStore) Suspended(context.Context, string) (bool, error) { return false, nil }
 func (s staticAddressStore) LocalPartExists(ctx context.Context, localPart string) (bool, error) {
 	return true, nil
 }

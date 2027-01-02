@@ -11,7 +11,11 @@ import (
 const aliasTestNpub = "ac16282f720514d926a57b5c13f02d1f4e32bd6fe3e00f713f50964571685f62"
 
 // aliasStore is an AddressStore backed by a fixed set of owned addresses.
-type aliasStore struct{ owned []*UnifiedAddress }
+type aliasStore struct {
+	owned      []*UnifiedAddress
+	suspended  bool
+	suspendErr error
+}
 
 func (s aliasStore) GetByNpub(ctx context.Context, npub string) (*UnifiedAddress, error) {
 	for _, a := range s.owned {
@@ -40,6 +44,9 @@ func (s aliasStore) GetByEmail(ctx context.Context, email string) (*UnifiedAddre
 }
 func (s aliasStore) Create(ctx context.Context, addr *UnifiedAddress) error { return nil }
 func (s aliasStore) Update(ctx context.Context, addr *UnifiedAddress) error { return nil }
+func (s aliasStore) Suspended(context.Context, string) (bool, error) {
+	return s.suspended, s.suspendErr
+}
 func (s aliasStore) LocalPartExists(ctx context.Context, localPart string) (bool, error) {
 	return false, nil
 }
@@ -151,6 +158,42 @@ func TestResolveFromAddressVerifierRejects(t *testing.T) {
 	_, err := svc.ResolveFromAddress(context.Background(), aliasTestNpub, "chuck@cloistr.xyz")
 	if !errors.Is(err, ErrAddressOwnershipMismatch) {
 		t.Fatalf("err = %v, want ErrAddressOwnershipMismatch", err)
+	}
+}
+
+// silentVerifier is cloistr-me being down.
+type silentVerifier struct{}
+
+func (silentVerifier) VerifyAddressOwnership(context.Context, string, string) (bool, error) {
+	return false, errors.New("503")
+}
+
+// A suspended account may not send, also while cloistr-me is down, and nothing
+// is sent when nobody can tell. Reading goes on.
+func TestSuspendedAccountMayOnlyRead(t *testing.T) {
+	down := errors.New("no database")
+	for name, tt := range map[string]struct {
+		store aliasStore
+		want  error
+	}{
+		"active":    {aliasStore{}, nil},
+		"suspended": {aliasStore{suspended: true}, ErrAccountSuspended},
+		"no answer": {aliasStore{suspendErr: down}, down},
+	} {
+		tt.store.owned = aliasFixture()
+		for who, svc := range map[string]*Service{
+			"no cloistr-me":     NewService(tt.store, aliasResolver{}, zap.NewNop()),
+			"cloistr-me silent": NewService(tt.store, aliasResolver{}, zap.NewNop()).WithVerifier(silentVerifier{}),
+		} {
+			for _, from := range []string{"", "fraiyr@cloistr.xyz", "chuck@cloistr.xyz"} {
+				if _, err := svc.ResolveFromAddress(t.Context(), aliasTestNpub, from); !errors.Is(err, tt.want) {
+					t.Errorf("%s, %s, from %q: %v, want %v", name, who, from, err, tt.want)
+				}
+			}
+			if _, err := svc.ValidateReader(t.Context(), aliasTestNpub); err != nil {
+				t.Errorf("%s, %s: reading: %v", name, who, err)
+			}
+		}
 	}
 }
 

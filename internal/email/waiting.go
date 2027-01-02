@@ -54,6 +54,22 @@ func (s *Service) keepForLater(ctx context.Context, sender string, msg *transpor
 	return waiting
 }
 
+// SendWaiting is send for accounts that may still send when a waiting message is
+// tried again. A suspended sender's message is given up on, and the sender told.
+func (s *Service) SendWaiting(send transport.DeliverFunc) transport.DeliverFunc {
+	return func(ctx context.Context, m *transport.QueuedMessage) []transport.NotDelivered {
+		suspended, err := s.identitySvc.Suspended(ctx, m.SenderPubkey)
+		if err != nil {
+			s.logger.Error("Not trying a waiting message: cannot tell whether its sender may send", zap.Error(err))
+			return transport.NotSent(m.To, transport.ErrNotTried)
+		}
+		if suspended {
+			return transport.NotSent(m.To, transport.ErrSenderSuspended)
+		}
+		return send(ctx, m)
+	}
+}
+
 // waitingFor adds to sent messages who has not got them yet, or at all.
 func (s *Service) waitingFor(ctx context.Context, sender string, messages ...*GetEmailResult) {
 	if s.queue == nil {

@@ -25,7 +25,15 @@ const receivedFixture = "../../ui/src/routes/__fixtures__/received-encrypted.jso
 
 type oneAddress struct {
 	identity.AddressStore
-	a *identity.UnifiedAddress
+	a         *identity.UnifiedAddress
+	suspended func() (bool, error) // nil: never
+}
+
+func (o oneAddress) Suspended(context.Context, string) (bool, error) {
+	if o.suspended == nil {
+		return false, nil
+	}
+	return o.suspended()
 }
 
 func (o oneAddress) GetByNpub(context.Context, string) (*identity.UnifiedAddress, error) {
