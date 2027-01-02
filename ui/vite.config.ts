@@ -1,3 +1,4 @@
+/// <reference types="vitest" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { buildVersionPlugin } from '@cloistr/vite-config'
@@ -17,6 +18,9 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api/, '/api')
       }
     }
+  },
+  test: {
+    setupFiles: ['./src/test-config.ts']
   },
   build: {
     outDir: 'dist',

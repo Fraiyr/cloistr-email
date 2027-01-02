@@ -3,10 +3,11 @@
  *
  * Every production hostname the frontend talks to goes through here, never a
  * local literal. The container writes /config.js at startup (see
- * nginx.conf.template) and index.html loads it before the bundle, so the same
- * image reports production hosts by default and staging hosts when deployed
- * with staging values. In the dev server /config.js 404s and the reader falls
- * back to VITE_* variables, then the production defaults.
+ * nginx.conf.template) and index.html loads it before the bundle, so one image
+ * serves every environment. A missing host is an error that names it, never a
+ * guess at production. The dev server has no /config.js and needs VITE_RELAY_URL,
+ * VITE_BLOSSOM_URL, VITE_DISCOVERY_URL and VITE_SIGNER_URL, and a page config or
+ * a cloistr.xyz hostname for the environment.
  */
 import { getServiceConfig } from '@cloistr/collab-common/config'
 
