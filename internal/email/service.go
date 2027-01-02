@@ -82,6 +82,10 @@ type SendResult struct {
 	// Per-recipient results
 	Recipients []RecipientSendResult
 
+	// FilesNotKept is how many files went out but are missing from the
+	// sender's copy in Sent.
+	FilesNotKept int
+
 	Error string
 }
 
@@ -499,9 +503,8 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 			// Don't fail the send - email was delivered
 		} else {
 			result.EmailID = email.ID
-			// Offload attachments to Blossom (best-effort; email is already sent).
 			if s.blossomEnabled() && len(req.Attachments) > 0 {
-				s.uploadAttachments(ctx, req.SenderNpub, req.EncryptionMode, email.ID, req.Attachments)
+				result.FilesNotKept = s.uploadAttachments(ctx, req.SenderNpub, req.EncryptionMode, email.ID, req.Attachments)
 			}
 		}
 
@@ -1424,68 +1427,78 @@ func (s *Service) GetAttachment(ctx context.Context, userNpub, emailID, attachme
 	return res, nil
 }
 
-// uploadAttachments encrypts (per the email's mode) and offloads each
-// attachment to Blossom, persisting an Attachment row referencing the blob.
-// Best-effort: per-attachment failures are logged and skipped (the email is
-// already delivered). For NIP-07 (client-side) users the server has no signer,
-// so Blossom auth signing fails and uploads are skipped — those clients upload
-// their own attachments.
-func (s *Service) uploadAttachments(ctx context.Context, senderNpub string, mode encryption.EncryptionMode, emailID string, atts []AttachmentInput) {
+// uploadAttachments stores the files of a sent message for the sender's own copy
+// in Sent and records a row for each. The message is already delivered, with its
+// files, so a file that cannot be stored does not undo it: its row is kept
+// without content, which Sent shows as missing, and the number of such files is
+// returned so that the sender is told.
+func (s *Service) uploadAttachments(ctx context.Context, senderNpub string, mode encryption.EncryptionMode, emailID string, atts []AttachmentInput) int {
+	notKept := 0
+	for _, att := range atts {
+		rec, kept := s.storeSentFile(ctx, senderNpub, mode, att)
+		rec.EmailID = emailID
+		// The time of the send may be over by now; the row says what is missing.
+		rowCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := s.db.CreateAttachment(rowCtx, rec)
+		cancel()
+		if err != nil {
+			s.logger.Warn("Failed to persist attachment record", zap.String("attachment_id", rec.ID), zap.Error(err))
+		}
+		if !kept || err != nil {
+			notKept++
+		}
+	}
+	return notKept
+}
+
+// storeSentFile encrypts one file (per the email's mode) and stores it on
+// Blossom. It returns the row to record, and whether the content was stored.
+// In client-side mode only the sender's own authorization can store a file.
+func (s *Service) storeSentFile(ctx context.Context, senderNpub string, mode encryption.EncryptionMode, att AttachmentInput) (*storage.Attachment, bool) {
+	size := int64(len(att.Data))
+	contentType := att.ContentType
+	rec := &storage.Attachment{
+		// The row id is fixed before sealing (the key is bound to it), and is
+		// what logs name: filenames are user content.
+		ID:          uuid.New().String(),
+		Filename:    att.Filename,
+		ContentType: &contentType,
+		SizeBytes:   &size,
+	}
+	fields := []zap.Field{zap.String("attachment_id", rec.ID), zap.Int64("size_bytes", size)}
+
+	blob, key, err := s.attachmentBlob(ctx, senderNpub, mode, att, rec.ID)
+	if err != nil {
+		s.logger.Warn("Failed to prepare attachment for Blossom", append(fields, zap.Error(err))...)
+		return rec, false
+	}
 	serverAuth := blossom.NewEventAuthSigner(senderNpub, func(ctx context.Context, ev *nostr.Event) error {
 		return s.encryptionSvc.SignEventForUser(ctx, senderNpub, ev)
 	})
-
-	for _, att := range atts {
-		// The row id is fixed before sealing (the key is bound to it), and is
-		// what logs name: filenames are user content.
-		rowID := uuid.New().String()
-		size := int64(len(att.Data))
-		blob, key, err := s.attachmentBlob(ctx, senderNpub, mode, att, rowID)
-		if err != nil {
-			s.logger.Warn("Failed to prepare attachment for Blossom",
-				zap.String("attachment_id", rowID), zap.Int64("size_bytes", size), zap.Error(err))
-			continue
-		}
-		authSigner, ok := uploadAuthFor(mode, serverAuth, s.serviceAuth, att, blob)
-		if !ok {
-			s.logger.Info("Client did not authorize storing this attachment; delivered by mail only",
-				zap.String("attachment_id", rowID), zap.Int64("size_bytes", size))
-			continue
-		}
-		client := blossom.NewClient(authSigner, s.logger)
-		uploadType := att.ContentType
-		if key != "" {
-			uploadType = sealedBlobContentType
-		}
-		desc, err := client.Upload(ctx, blob, uploadType, s.blossomServers, s.blossomRedundancy)
-		if err != nil {
-			s.logger.Warn("Failed to upload attachment to Blossom",
-				zap.String("attachment_id", rowID), zap.Int64("size_bytes", size), zap.Error(err))
-			continue
-		}
-
-		contentType := att.ContentType
-		url := ""
-		if len(desc.Servers) > 0 {
-			url = desc.Servers[0] + "/" + desc.SHA256
-		}
-		rec := &storage.Attachment{
-			ID:            rowID,
-			EmailID:       emailID,
-			Filename:      att.Filename,
-			ContentType:   &contentType,
-			SizeBytes:     &size,
-			BlossomSHA256: &desc.SHA256,
-			BlossomURL:    &url,
-		}
-		if key != "" {
-			rec.BlobKey = &key
-		}
-		if err := s.db.CreateAttachment(ctx, rec); err != nil {
-			s.logger.Warn("Failed to persist attachment record",
-				zap.String("attachment_id", rowID), zap.Int64("size_bytes", size), zap.Error(err))
-		}
+	authSigner, ok := uploadAuthFor(mode, serverAuth, s.serviceAuth, att, blob)
+	if !ok {
+		s.logger.Info("Client did not authorize storing this attachment; delivered by mail only", fields...)
+		return rec, false
 	}
+	uploadType := att.ContentType
+	if key != "" {
+		uploadType = sealedBlobContentType
+	}
+	desc, err := blossom.NewClient(authSigner, s.logger).Upload(ctx, blob, uploadType, s.blossomServers, s.blossomRedundancy)
+	if err != nil {
+		s.logger.Warn("Failed to upload attachment to Blossom", append(fields, zap.Error(err))...)
+		return rec, false
+	}
+
+	url := ""
+	if len(desc.Servers) > 0 {
+		url = desc.Servers[0] + "/" + desc.SHA256
+	}
+	rec.BlossomSHA256, rec.BlossomURL = &desc.SHA256, &url
+	if key != "" {
+		rec.BlobKey = &key
+	}
+	return rec, true
 }
 
 // EncryptedSubjectPlaceholder is the only subject a client-side (end-to-end)

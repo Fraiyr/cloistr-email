@@ -300,6 +300,8 @@ export interface SendEmailResponse {
     waiting?: boolean
     error?: string
   }[]
+  /** Files that were sent but are missing from the sender's copy in Sent. */
+  files_not_kept?: number
   error?: string
 }
 

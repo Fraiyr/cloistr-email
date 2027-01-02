@@ -125,6 +125,10 @@ type SendEmailResponseV2 struct {
 	// RecipientResults shows per-recipient status
 	RecipientResults []RecipientSendResult `json:"recipient_results,omitempty"`
 
+	// FilesNotKept is how many attachments were sent but could not be saved
+	// with the sender's copy in Sent.
+	FilesNotKept int `json:"files_not_kept,omitempty"`
+
 	// Error message if status is "error"
 	Error string `json:"error,omitempty"`
 }

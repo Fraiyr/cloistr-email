@@ -302,11 +302,14 @@ func TestE2ESealedAttachments(t *testing.T) {
 	if res, err := noSeal.GetAttachment(ctx, me, inbound.ID, inAtt.ID); err == nil || (res != nil && len(res.Data) > 0) {
 		t.Error("service without a sealer served a sealed blob")
 	}
-	// And without sealing, unencrypted-mode uploads are skipped, not sent plaintext.
+	// And without sealing, unencrypted-mode files are not stored, never sent
+	// plaintext: the sender is told and sees them as missing.
 	plainSent := mkEmail("sent")
-	noSeal.uploadAttachments(ctx, me, encryption.ModeNone, plainSent.ID, []AttachmentInput{{Filename: "p.pdf", ContentType: "application/pdf", Data: secretPDF}})
-	if atts, _ := db.GetAttachmentsByEmail(ctx, plainSent.ID); len(atts) != 0 {
-		t.Errorf("unsealed service stored %d attachment(s) for an unencrypted send", len(atts))
+	if n := noSeal.uploadAttachments(ctx, me, encryption.ModeNone, plainSent.ID, []AttachmentInput{{Filename: "p.pdf", ContentType: "application/pdf", Data: secretPDF}}); n != 1 {
+		t.Errorf("files not kept = %d, want 1", n)
+	}
+	if att := onlyAttachment(plainSent.ID); att.BlossomSHA256 != nil && *att.BlossomSHA256 != "" {
+		t.Error("unsealed service stored a file of an unencrypted send")
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()

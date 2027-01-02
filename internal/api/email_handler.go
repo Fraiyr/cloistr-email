@@ -249,6 +249,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		Status:         "sent",
 		MessageID:      result.MessageID,
 		EncryptionMode: req.EncryptionMode,
+		FilesNotKept:   result.FilesNotKept,
 	}
 
 	if !result.Success {

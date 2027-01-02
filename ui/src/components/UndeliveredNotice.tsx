@@ -21,12 +21,13 @@ function People({ of }: { of: Undelivered[] }) {
   )
 }
 
-/** After a send that did not surely reach everybody: who, and what to do. */
+/** After a send with something left to say: who did not surely get it, or which files Sent lacks. */
 export default function UndeliveredNotice() {
   const location = useLocation()
   const navigate = useNavigate()
-  const missed = (location.state as { undelivered?: Undelivered[] } | null)?.undelivered
-  if (!missed?.length) return null
+  const { undelivered: missed = [], filesNotKept = 0 } =
+    (location.state as { undelivered?: Undelivered[]; filesNotKept?: number } | null) ?? {}
+  if (!missed.length && !filesNotKept) return null
   const unknown = missed.filter((m) => m.unknown)
   const waiting = missed.filter((m) => m.waiting)
   const refused = missed.filter((m) => !m.unknown && !m.waiting)
@@ -53,6 +54,12 @@ export default function UndeliveredNotice() {
           <People of={waiting} />
           <p className="mt-1">We keep trying for two days. You do not need to send it again; if it does not work, you get a message in your inbox.</p>
         </>
+      )}
+      {filesNotKept > 0 && (
+        <p className={missed.length > 0 ? 'mt-3' : ''}>
+          {filesNotKept === 1 ? 'One file was' : `${filesNotKept} files were`} sent with your message but could not be
+          saved in Sent. Keep your own copy.
+        </p>
       )}
       <button
         type="button"
