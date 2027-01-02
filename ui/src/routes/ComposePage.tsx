@@ -6,7 +6,6 @@ import axios from 'axios'
 import { SignerRecovery } from '@cloistr/ui/components'
 import { emailAPI, keyAPI, encryptionAPI, type SendEmailRequest, type Email, type AttachmentRequest } from '../lib/api'
 import {
-  hasNostrExtension,
   type EncryptionMode,
 } from '../lib/nostr'
 import {
@@ -31,7 +30,10 @@ import { composeDraftKey, saveDraft, loadDraft, clearDraft, draftsOwner, hasDraf
 import ConfirmDialog from '../components/ConfirmDialog'
 import { failureText } from '../lib/trash'
 import { onLeaveAccount, signedInAccount } from '../lib/page-account'
+import { readSignature } from '../lib/account-prefs'
 import { contentDigest, sendOnce } from '../lib/send-once'
+import { reportUnsent, type Unsent } from '../lib/unsent'
+import NoAddressNotice from '../components/NoAddressNotice'
 import { buildServerDraft, openServerDraft, SERVER_DRAFT_DELAY_MS } from '../lib/server-draft'
 
 /**
@@ -97,7 +99,7 @@ export default function ComposePage() {
   // the resumed draft has loaded (no saving over it before then).
   const serverDraftId = useRef<string | null>(draftParam)
   const serverDraftReady = useRef(!draftParam)
-  const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | null>(null)
+  const [serverDraftStatus, setServerDraftStatus] = useState<'saving' | 'saved' | 'error' | 'unsealed' | null>(null)
   // Whether the encryption mode is settled: taken from the user's preference,
   // a restored or resumed draft, or an explicit choice. Nothing is saved to
   // the server before then, so text typed while the page still sits on its
@@ -111,7 +113,6 @@ export default function ComposePage() {
   const navigate = useNavigate()
 
   // Check available encryption modes
-  const hasExtension = hasNostrExtension()
   // Client mode runs on the session's signer (Cloistr signer or extension).
   const { signer: sessionSigner } = useNostrAuth()
   const cmSigner = clientModeSigner(sessionSigner)
@@ -279,7 +280,7 @@ export default function ComposePage() {
       setModeSettled(true)
     }
 
-    const signature = localStorage.getItem('email_signature') || ''
+    const signature = readSignature()
     const sigBlock = signature ? `\n\n-- \n${signature}` : ''
 
     if (replyId) {
@@ -312,7 +313,7 @@ export default function ComposePage() {
         text = opened.body
       }
       if (cancelled) return
-      const signature = localStorage.getItem('email_signature') || ''
+      const signature = readSignature()
       const date = new Date(originalEmail.created_at).toLocaleString()
       setSubject(forwardSubject(subject))
       // Keep anything typed while the original was being opened.
@@ -348,7 +349,7 @@ export default function ComposePage() {
   // On a fresh compose (no reply/forward), prepend the signature once
   useEffect(() => {
     if (originalId) return
-    const signature = localStorage.getItem('email_signature') || ''
+    const signature = readSignature()
     if (signature && !prefilled) {
       setPrefilled(true)
       setBody(`\n\n-- \n${signature}`)
@@ -359,6 +360,8 @@ export default function ComposePage() {
   // The text the server holds in readable form, to see whether it is current.
   const onServer = useRef<string | null>(null)
   const written = JSON.stringify([to, cc, subject, body, encryptionMode])
+  // What the server has, sealed or not.
+  const savedText = useRef<string | null>(null)
   const writtenNow = useRef(written)
   writtenNow.current = written
   const saveNow = useRef((_signedOut?: boolean) => {})
@@ -378,6 +381,16 @@ export default function ComposePage() {
       if (!signedInAccount()) saveNow.current(true)
     }
   }, [])
+
+  const unsent = useRef<() => Unsent>(() => 'none')
+  unsent.current = () => {
+    const signature = (readSignature()).trim()
+    const text = body.trim()
+    if (attachments.length > 0) return savedText.current === written ? 'saved-without-files' : 'unsaved'
+    if (!to.trim() && !cc.trim() && !subject.trim() && (text === '' || text === `-- \n${signature}`)) return 'none'
+    return savedText.current === written ? 'saved' : 'unsaved'
+  }
+  useEffect(() => reportUnsent(() => unsent.current()), [])
 
   // Debounced autosave
   useEffect(() => {
@@ -406,7 +419,8 @@ export default function ComposePage() {
       const slow = setTimeout(() => setServerDraftStatus('saving'), 1000)
       try {
         let req = await buildServerDraft({ to, cc, subject, body, encryptionMode }, cmSigner)
-        if (!req && replacingPlain) {
+        const blanked = !req && replacingPlain
+        if (blanked) {
           req = { to: to.trim(), subject: '', body: '', encryption_mode: 'none' }
         }
         if (!req) return
@@ -417,7 +431,15 @@ export default function ComposePage() {
           serverDraftId.current = res.data.id
         }
         serverCopyPlain.current = req.encryption_mode === 'none' && (req.body !== '' || req.subject !== '')
+        if (blanked) {
+          // The server holds nothing of the message now; this page does.
+          savedText.current = null
+          onServer.current = null
+          setServerDraftStatus('unsealed')
+          return
+        }
         setServerDraftStatus('saved')
+        savedText.current = written
         // Unless something was typed meanwhile, the readable copy here has done
         // its work. Leave only the id, to reopen the draft after a reload.
         if (encryptionMode === 'none' && writtenNow.current === written && draftsOwner() === owner) {
@@ -523,7 +545,10 @@ export default function ComposePage() {
       }
       const missed = (result.recipient_results ?? []).filter((r) => !r.success)
       // Not a failed send: whoever got it, or may have, must not get it twice.
-      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown })) } } : undefined)
+      const filesNotKept = result.files_not_kept ?? 0
+      navigate('/inbox', missed.length > 0 || filesNotKept > 0
+        ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown })), filesNotKept } }
+        : undefined)
     },
   })
   // The button says "Sending..." at once; a slow send says that it is alive.
@@ -562,7 +587,7 @@ export default function ComposePage() {
         throw new Error('Cannot encrypt: recipient public key not found')
       }
       if (!cmSigner) {
-        throw new Error('Cannot encrypt: your signer does not support NIP-44')
+        throw new Error('Cannot encrypt: your signer cannot encrypt messages')
       }
 
       // Everyone gets the same message, so it is encrypted for To AND every
@@ -641,9 +666,10 @@ export default function ComposePage() {
 
       {serverDraftStatus && (
         <p className="text-xs text-muted-foreground" role="status">
-          {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : 'Draft could not be saved to the server; it is kept in this browser'}
+          {serverDraftStatus === 'saving' ? 'Saving…' : serverDraftStatus === 'saved' ? 'Draft saved' : serverDraftStatus === 'unsealed' ? 'Not saved in Drafts: your signer cannot encrypt it. It is only on this page.' : 'Draft could not be saved to the server; it is kept in this browser'}
         </p>
       )}
+      <NoAddressNotice />
       {resumeFailed && (
         <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 px-4 py-3 bg-cloistr-error/10 border border-cloistr-error/40 text-cloistr-error rounded-lg text-sm">
           <span className="flex-1">Your saved draft could not be opened. It is still in Drafts.</span>
@@ -859,7 +885,7 @@ export default function ComposePage() {
             Encryption
           </label>
           <div className="space-y-3">
-            <label className="flex items-start cursor-pointer">
+            <label className="flex items-start min-h-[44px] cursor-pointer">
               <input
                 type="radio"
                 name="encryption"
@@ -871,13 +897,13 @@ export default function ComposePage() {
               <div className="ml-3">
                 <span className="font-medium">No encryption</span>
                 <p className="text-sm text-cloistr-text-muted">
-                  Message sent in plaintext (standard email)
+                  Sent as ordinary email. Mail servers on the way can read it.
                 </p>
               </div>
             </label>
 
             <label
-              className={`flex items-start ${canEncrypt ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
+              className={`flex items-start min-h-[44px] ${canEncrypt ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
             >
               <input
                 type="radio"
@@ -889,16 +915,17 @@ export default function ComposePage() {
                 className="mt-1 w-4 h-4 text-cloistr-primary"
               />
               <div className="ml-3">
-                <span className="font-medium">Server-side encryption (NIP-46)</span>
+                <span className="font-medium">On our server, with your signer app</span>
                 <p className="text-sm text-cloistr-text-muted">
-                  Encrypted using your bunker connection
-                  {!canEncrypt && ' - requires recipient Nostr identity'}
+                  Our server sees the text for a moment. The subject is not encrypted. For one recipient, without
+                  attachments.
+                  {!canEncrypt && ' The recipient needs a Nostr key.'}
                 </p>
               </div>
             </label>
 
             <label
-              className={`flex items-start ${canEncrypt && hasNip44 ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
+              className={`flex items-start min-h-[44px] ${canEncrypt && hasNip44 ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}
             >
               <input
                 type="radio"
@@ -911,25 +938,29 @@ export default function ComposePage() {
               />
               <div className="ml-3">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium">Client-side encryption (NIP-07)</span>
+                  <span className="font-medium">In your browser (recommended)</span>
                   {hasNip44 && (
                     <span className="px-2 py-0.5 bg-cloistr-success/10 text-cloistr-success text-xs rounded">
-                      Zero-knowledge
+                      End-to-end
                     </span>
                   )}
                 </div>
                 <p className="text-sm text-cloistr-text-muted">
-                  {hasExtension || hasNip44
-                    ? hasNip44
-                      ? 'Encrypted locally - server never sees plaintext'
-                      : 'Your extension does not support NIP-44 encryption'
-                    : 'Requires browser extension with NIP-44 support'}
-                  {hasNip44 && !canEncrypt && ' - requires recipient Nostr identity'}
+                  {hasNip44
+                    ? 'Only you and the recipients can read it. Our server cannot.'
+                    : 'Your signer cannot encrypt messages.'}
+                  {hasNip44 && !canEncrypt && ' The recipient needs a Nostr key.'}
                 </p>
               </div>
             </label>
           </div>
         </div>
+
+        {encryptionMode !== 'none' && (
+          <p className="mb-4 text-sm text-cloistr-text-muted">
+            The way between the mail servers is encrypted if the other server supports it. Your message text is encrypted either way; the addresses and an unprotected subject are not.
+          </p>
+        )}
 
         {treatEncrypted && subjectReadable && (
           <div role="alert" className="mb-4 p-4 bg-cloistr-warning/10 border border-cloistr-warning/40 rounded-lg text-sm">
@@ -942,7 +973,7 @@ export default function ComposePage() {
             </p>
             <p className="mt-1 text-cloistr-text-muted">
               {encryptionMode === 'server'
-                ? 'Server-side encryption protects the text but not the subject: the subject travels as ordinary email that mail servers on the way can read.'
+                ? 'Encryption by the server protects the text but not the subject: the subject travels as ordinary email that mail servers on the way can read.'
                 : 'Without encryption, the subject, your text and any quoted text travel as ordinary email that mail servers on the way can read.'}
               {originalPending && ' The original message has not loaded, so Mail treats it as encrypted.'}
             </p>

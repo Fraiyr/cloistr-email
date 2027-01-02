@@ -20,13 +20,14 @@ func directTo(t *testing.T, mx map[string][]string, answers map[string]error) (*
 		t.Fatal(err)
 	}
 	var got []string
+	tr.tlsPolicy = func(context.Context, string) *stsPolicy { return nil }
 	tr.resolveMX = func(_ context.Context, domain string) ([]string, error) {
 		if hosts, ok := mx[domain]; ok {
 			return hosts, nil
 		}
 		return nil, fmt.Errorf("failed to resolve MX: %w", &net.DNSError{IsNotFound: true})
 	}
-	tr.toHost = func(_ context.Context, addr, _ string, to []string, _ []byte) error {
+	tr.toHost = func(_ context.Context, addr string, _ hostRule, _ string, to []string, _ []byte) error {
 		if err := answers[strings.TrimSuffix(addr, ":25")]; err != nil {
 			return fmt.Errorf("RCPT TO failed: %w", err)
 		}

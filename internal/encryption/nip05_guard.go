@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"syscall"
 )
 
 // NIP-05 lookups fetch from a domain the sender chooses (the From of any
@@ -20,7 +21,10 @@ var errNIP05Internal = errors.New("NIP-05 domain is not a public address")
 // IP literals (including odd forms like 0x7f.1), single-label names, and the
 // local/cluster suffixes. A port in the domain is refused too: NIP-05 is
 // always https on 443.
-func checkNIP05Domain(domain string) error {
+func checkNIP05Domain(domain string) error { return CheckPublicDomain(domain) }
+
+// CheckPublicDomain is checkNIP05Domain for other lookups by domain.
+func CheckPublicDomain(domain string) error {
 	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
 	if d == "" || strings.ContainsAny(d, ":[]/\\@?#% ") {
 		return fmt.Errorf("%w: %q", errNIP05Internal, domain)
@@ -108,6 +112,22 @@ func (r *NIP05Resolver) dialPublic(ctx context.Context, network, addr string) (n
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+// ErrNotPublic means that a stranger's host has an address inside a network.
+var ErrNotPublic = errors.New("not a public address")
+
+// PublicOnly is a net.Dialer Control function that refuses every address but
+// public ones. It sees the address really connected to, after the lookup.
+func PublicOnly(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if !isPublicIP(net.ParseIP(host)) {
+		return ErrNotPublic
+	}
+	return nil
 }
 
 func defaultLookupIP(ctx context.Context, host string) ([]net.IP, error) {

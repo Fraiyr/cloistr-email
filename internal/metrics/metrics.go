@@ -20,6 +20,17 @@ var (
 		[]string{"transport", "encrypted", "status"},
 	)
 
+	// OutboundTLSTotal counts conversations with other mail servers by how the
+	// connection was protected.
+	OutboundTLSTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "outbound_tls_total",
+			Help:      "Conversations with other mail servers (verified, unverified: encrypted but the certificate does not check out, not_offered, plain_after_failure, refused: not sent because encryption failed)",
+		},
+		[]string{"result"},
+	)
+
 	// EmailsReceivedTotal counts emails received by transport and verification status
 	EmailsReceivedTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{

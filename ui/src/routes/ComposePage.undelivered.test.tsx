@@ -79,6 +79,15 @@ describe('a message that did not arrive', () => {
     expect(screen.getByDisplayValue('Hello')).toBeTruthy()
   })
 
+  it('with a file that Sent lacks: says so, and not that anybody missed the message', async () => {
+    send.mockResolvedValue({ data: { status: 'sent', files_not_kept: 1, recipient_results: [{ email: 'bob@a.test', success: true, encrypted: false }] } })
+    await write()
+    await screen.findByText('the inbox')
+    const notice = screen.getByRole('alert').textContent
+    expect(notice).toContain('One file was sent with your message but could not be saved in Sent')
+    expect(notice).not.toContain('did not reach')
+  })
+
   it('for everybody it did: nothing extra is said', async () => {
     send.mockResolvedValue({ data: { status: 'sent', recipient_results: [{ email: 'bob@a.test', success: true, encrypted: false }] } })
     await write()

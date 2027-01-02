@@ -6,10 +6,13 @@ package logsafe
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net/netip"
 	"net/textproto"
 	"net/url"
@@ -18,6 +21,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	shared "git.aegis-hq.xyz/coldforge/cloistr-common/logsafe"
+	"git.aegis-hq.xyz/coldforge/cloistr-common/logsafe/zapsafe"
 	"github.com/lib/pq"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -45,7 +50,8 @@ var textFields = map[string]bool{
 	// our own ids
 	"id": true, "email_id": true, "existing_id": true, "attachment_id": true,
 	"email_ref": true, "message_id": true,
-	// the domain of a recipient, or one we serve; the server we delivered to
+	// a domain we serve, or, only when a delivery fails, the recipient's and its
+	// mail server: a domain of one's own names a person
 	"domain": true, "domains": true, "recipient_domain": true, "mx": true, "selector": true,
 	"signed_headers": true,
 	// the mail server we refused or slowed down; cleaning shortens it
@@ -66,10 +72,24 @@ func New(level string) (*zap.Logger, error) {
 	if err != nil || strings.TrimSpace(level) == "" {
 		lvl = zapcore.InfoLevel
 	}
-	cfg := zap.NewDevelopmentConfig()
-	cfg.Development = false
-	cfg.Level = zap.NewAtomicLevelAt(lvl)
-	return cfg.Build(zap.WrapCore(Wrap), zap.AddStacktrace(zapcore.ErrorLevel))
+	return To(os.Stdout, lvl), nil
+}
+
+// To is the service's logger for lvl and above. It writes JSON lines to w. Two filters stand in a row: ours, which hides
+// every text field that is not on the list and knows a foreign server's words in
+// an error, and then the one all Cloistr services share, which knows names and
+// shapes that are never to be written.
+func To(w io.Writer, lvl zapcore.Level) *zap.Logger {
+	from := slog.LevelInfo
+	switch {
+	case lvl <= zapcore.DebugLevel:
+		from = slog.LevelDebug
+	case lvl == zapcore.WarnLevel:
+		from = slog.LevelWarn
+	case lvl > zapcore.WarnLevel:
+		from = slog.LevelError
+	}
+	return zap.New(Wrap(zapsafe.ZapCore(shared.New(w, from))), zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel))
 }
 
 // Wrap returns a core that hides and cleans before core writes.
@@ -151,11 +171,11 @@ func cleanList(f zapcore.Field) zapcore.Field {
 var (
 	addressRe   = regexp.MustCompile(`[^\s<>"'(),:;@\[\]=]+@[^\s<>"'(),:;@\[\]/?]+`)
 	urlRe       = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
-	secretRe    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|authorization)(=\s*|:)[^\s&]+`)
+	secretRe    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|authorization)\s*[=:]\s*(?:(?:basic|bearer|digest|nostr)\s+)?[^\s&]+`)
 	bearerRe    = regexp.MustCompile(`(?i)\b(bearer|nostr)\s+[A-Za-z0-9+/_=.-]{16,}`)
 	nostrNameRe = regexp.MustCompile(`\b(npub|nsec|note|nevent|nprofile|naddr|ncryptsec)1[a-z0-9]{6,}`)
 	longRe      = regexp.MustCompile(`[A-Za-z0-9_+=-]{32,}`)
-	ipRe        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b|(?i)(?:::)?[0-9a-f]{1,4}(?:::?[0-9a-f]{1,4}){2,7}(?:::)?`)
+	ipRe        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b|(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,8}(?:(?:\.\d{1,3}){3})?`)
 	uuidRe      = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	quotedRe    = regexp.MustCompile("\"(?:\\\\.|[^\"\\\\])*\"|(^|[\\s(:])'[^']*'|`[^`]*`")
 	ownIDRe     = regexp.MustCompile(`^<?([0-9]{16,}\.[A-Za-z0-9]{8}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})@`)
@@ -203,8 +223,22 @@ func shortKey(k string) string {
 	return k[:keep] + "..."
 }
 
-// network shortens an internet address to its /24 or /48.
+// network shortens an internet address to its /24 or /48. Colons of the
+// sentence around it may be attached to s.
 func network(s string) string {
+	for _, colon := range []string{"", ":"} {
+		for _, end := range []string{"", ":"} {
+			in, ok := strings.CutPrefix(s, colon)
+			in, ok2 := strings.CutSuffix(in, end)
+			if _, err := netip.ParseAddr(in); ok && ok2 && err == nil {
+				return colon + shortNetwork(in) + end
+			}
+		}
+	}
+	return s
+}
+
+func shortNetwork(s string) string {
 	ip, err := netip.ParseAddr(s)
 	if err != nil || ip.IsUnspecified() || ip.IsLoopback() {
 		return s
@@ -263,6 +297,8 @@ func withoutForeign(err error) string {
 	switch e := err.(type) { //nolint:errorlint // the tree is walked by hand, node by node
 	case interface{ LogText() string }:
 		return e.LogText()
+	case x509.HostnameError:
+		return "the certificate is for another name" // its text lists them all
 	case *textproto.Error:
 		return fmt.Sprintf("answer %d", e.Code)
 	case *pq.Error:

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -842,7 +843,7 @@ func (h *Handler) GetRelayPrefs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate pubkey format (64 hex chars)
-	if len(pubkey) != 64 {
+	if _, err := hex.DecodeString(pubkey); err != nil || len(pubkey) != 64 {
 		errors.BadRequest("INVALID_PUBKEY", "invalid pubkey format: expected 64 hex characters").WriteResponse(w)
 		return
 	}
@@ -853,7 +854,8 @@ func (h *Handler) GetRelayPrefs(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("Failed to get relay preferences",
 			zap.String("pubkey", pubkey[:16]+"..."),
 			zap.Error(err))
-		errors.InternalError("INTERNAL_ERROR", "failed to get relay preferences").WriteResponse(w)
+		// Not "this user has none": the sources could not be asked.
+		errors.ServiceUnavailable("SERVICE_UNAVAILABLE", "relay preferences cannot be read right now", 30).WriteResponse(w)
 		return
 	}
 

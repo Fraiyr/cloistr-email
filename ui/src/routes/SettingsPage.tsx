@@ -1,13 +1,13 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { encryptionAPI, keyAPI } from '../lib/api'
+import { SIGNATURE, readSignature, writePref } from '../lib/account-prefs'
 import type { EncryptionMode } from '../lib/nostr'
+import OldEncryptNotice from '../components/OldEncryptNotice'
 
 export default function SettingsPage() {
   const [encryptionMethod, setEncryptionMethod] = useState<EncryptionMode>('none')
-  const [defaultEncrypt, setDefaultEncrypt] = useState(false)
-  const [promptNonNostr, setPromptNonNostr] = useState(true)
-  const [signature, setSignature] = useState('')
+  const [signature, setSignature] = useState(readSignature)
   const [saveMsg, setSaveMsg] = useState<string | null>(null)
   const [publicKey, setPublicKey] = useState<string | null>(null)
 
@@ -21,15 +21,6 @@ export default function SettingsPage() {
     if (capResponse?.data?.preferred_mode) {
       setEncryptionMethod(capResponse.data.preferred_mode)
     }
-    // Load locally-stored preferences (defaultEncrypt, promptNonNostr, signature)
-    const stored = {
-      defaultEncrypt: localStorage.getItem('email_default_encrypt') === 'true',
-      promptNonNostr: localStorage.getItem('email_prompt_non_nostr') !== 'false',
-      signature: localStorage.getItem('email_signature') || '',
-    }
-    setDefaultEncrypt(stored.defaultEncrypt)
-    setPromptNonNostr(stored.promptNonNostr)
-    setSignature(stored.signature)
   }, [capResponse])
 
   // Save settings mutation
@@ -37,10 +28,8 @@ export default function SettingsPage() {
     mutationFn: async () => {
       // Persist preferred encryption mode to the backend
       await encryptionAPI.setPreferredMode(encryptionMethod)
-      // Persist UI preferences and signature locally (no backend schema for these yet)
-      localStorage.setItem('email_default_encrypt', String(defaultEncrypt))
-      localStorage.setItem('email_prompt_non_nostr', String(promptNonNostr))
-      localStorage.setItem('email_signature', signature)
+      // The signature is kept in this browser (no backend schema for it yet)
+      writePref(SIGNATURE, signature)
     },
     onSuccess: () => {
       setSaveMsg('Settings saved')
@@ -69,6 +58,7 @@ export default function SettingsPage() {
         <h2 className="text-xl font-semibold mb-4">Account Settings</h2>
 
         <div className="space-y-4">
+          <OldEncryptNotice inSettings />
           <div>
             <label className="block text-sm font-medium text-cloistr-text mb-1">
               Encryption Method
@@ -76,51 +66,24 @@ export default function SettingsPage() {
             <select
               value={encryptionMethod}
               onChange={(e) => setEncryptionMethod(e.target.value as EncryptionMode)}
-              className="px-3 py-2 border border-cloistr-border rounded"
+              className="min-h-[44px] max-w-full px-3 py-2 border border-cloistr-border rounded"
             >
-              <option value="none">None (plaintext)</option>
-              <option value="server">NIP-46 server-side (Recommended)</option>
-              <option value="client">NIP-07 client-side (Zero-knowledge)</option>
+              <option value="none">None (ordinary email)</option>
+              <option value="server">On our server, with your signer app: our server sees the text for a moment</option>
+              <option value="client">In your browser: only you and the recipient can read it (recommended)</option>
             </select>
             {capResponse?.data && !capResponse.data.has_nip46 && encryptionMethod === 'server' && (
               <p className="mt-1 text-xs text-cloistr-warning">
-                Server-side encryption requires an active NIP-46 bunker connection.
+                For this, your signer has to be connected to our server. It is not connected now.
               </p>
             )}
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-cloistr-text mb-1">
-              Default Encryption
-            </label>
-            <label className="flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={defaultEncrypt}
-                onChange={(e) => setDefaultEncrypt(e.target.checked)}
-                className="w-4 h-4"
-              />
-              <span className="ml-2 text-sm text-cloistr-text">
-                Always encrypt emails by default
-              </span>
-            </label>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-cloistr-text mb-1">
-              Prompt for Non-Nostr Recipients
-            </label>
-            <label className="flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={promptNonNostr}
-                onChange={(e) => setPromptNonNostr(e.target.checked)}
-                className="w-4 h-4"
-              />
-              <span className="ml-2 text-sm text-cloistr-text">
-                Ask before sending to recipients without Nostr keys
-              </span>
-            </label>
+            <p className="mt-1 text-xs text-cloistr-text-muted">
+              New messages start with this method. You can change it for each message.
+            </p>
+            <p className="mt-1 text-xs text-cloistr-text-muted">
+              With “None”, a message goes out as ordinary email and Mail does not ask first. With encryption chosen,
+              Mail sends nothing if it finds no Nostr key for the recipient, and tells you.
+            </p>
           </div>
 
           <div>
@@ -135,7 +98,7 @@ export default function SettingsPage() {
               className="w-full px-3 py-2 border border-cloistr-border rounded font-mono text-sm"
             />
             <p className="mt-1 text-xs text-cloistr-text-muted">
-              Signature is stored locally in your browser and prepended to compose, reply, and forward.
+              Kept in this browser, for your account only. Added when you write, reply or forward.
             </p>
           </div>
         </div>
@@ -152,7 +115,7 @@ export default function SettingsPage() {
           </div>
           <button
             onClick={handleViewPublicKey}
-            className="px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
+            className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
           >
             View My Public Key
           </button>
@@ -164,7 +127,7 @@ export default function SettingsPage() {
           {capResponse?.data && (
             <div className="mt-3 text-sm text-cloistr-text-muted space-y-1">
               <div>
-                NIP-46 bunker:{' '}
+                Your signer’s connection to our server:{' '}
                 <span
                   className={
                     capResponse.data.has_nip46 ? 'text-cloistr-success' : 'text-cloistr-warning'
@@ -174,7 +137,7 @@ export default function SettingsPage() {
                 </span>
               </div>
               <div>
-                Can server-encrypt:{' '}
+                Our server can encrypt for you:{' '}
                 <span>{capResponse.data.can_server_encrypt ? 'Yes' : 'No'}</span>
               </div>
             </div>
@@ -185,7 +148,7 @@ export default function SettingsPage() {
           <button
             onClick={() => saveMutation.mutate()}
             disabled={saveMutation.isPending}
-            className="px-4 py-2 bg-cloistr-primary text-white rounded hover:bg-cloistr-primary-hover disabled:opacity-50"
+            className="min-h-[44px] px-4 py-2 bg-cloistr-primary text-white rounded hover:bg-cloistr-primary-hover disabled:opacity-50"
           >
             {saveMutation.isPending ? 'Saving...' : 'Save Settings'}
           </button>
@@ -195,12 +158,10 @@ export default function SettingsPage() {
               if (capResponse?.data?.preferred_mode) {
                 setEncryptionMethod(capResponse.data.preferred_mode)
               }
-              setDefaultEncrypt(localStorage.getItem('email_default_encrypt') === 'true')
-              setPromptNonNostr(localStorage.getItem('email_prompt_non_nostr') !== 'false')
-              setSignature(localStorage.getItem('email_signature') || '')
+              setSignature(readSignature())
               setSaveMsg(null)
             }}
-            className="px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
+            className="min-h-[44px] px-4 py-2 text-cloistr-text border border-cloistr-border rounded hover:bg-cloistr-bg-hover"
           >
             Cancel
           </button>

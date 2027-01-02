@@ -2,6 +2,7 @@ package logsafe
 
 import (
 	"bytes"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/textproto"
@@ -63,13 +64,23 @@ func TestTextIsCleaned(t *testing.T) {
 		"GET https://a.test/.well-known/nostr.json?name=ann failed": "GET https://a.test failed",
 		"bunker://" + key + "?relay=wss://r&secret=abc":             "bunker://4c5859ec...",
 		"host=db password=pw1 user=x":                               "host=db password=[hidden] user=x",
-		"Authorization: Bearer abcdefghijklmnop.qrst":               "Authorization: Bearer [hidden]",
-		"key " + key:               "key 4c5859ec...",
-		npub:                       "npub1f3v9nmp...",
-		"x " + nsec:                "x nsec1[hidden]",
-		"id " + uuid:               "id " + uuid,
-		"dial tcp 203.0.113.77:25": "dial tcp 203.0.113.0/24:25",
-		"from 2001:db8:1:2::9 now": "from 2001:db8:1::/48 now",
+		"Authorization: Bearer abcdefghijklmnop.qrst":               "Authorization=[hidden]",
+		"Authorization: Basic YW5uOnB3":                             "Authorization=[hidden]",
+		"sent Bearer abcdefghijklmnop.qrst":                         "sent Bearer [hidden]",
+		"wrong password: pw1 for x":                                 "wrong password=[hidden] for x",
+		"secret = pw1":                                              "secret=[hidden]",
+		"from 2a02::5 now":                                          "from 2a02::/48 now",
+		"dial tcp [2a02::5]:25: refused":                            "dial tcp [2a02::/48]:25: refused",
+		"peer 2a02::5: refused":                                     "peer 2a02::/48: refused",
+		"host:2a02::5":                                              "host:2a02::/48",
+		"from ::ffff:203.0.113.77 now":                              "from 203.0.113.0/24 now",
+		"listening on ::1 and [::]:25":                              "listening on ::1 and [::]:25",
+		"key " + key:                                                "key 4c5859ec...",
+		npub:                                                        "npub1f3v9nmp...",
+		"x " + nsec:                                                 "x nsec1[hidden]",
+		"id " + uuid:                                                "id " + uuid,
+		"dial tcp 203.0.113.77:25":                                  "dial tcp 203.0.113.0/24:25",
+		"from 2001:db8:1:2::9 now":                                  "from 2001:db8:1::/48 now",
 		"SMTP server took it at 10:20:30, TestHandlerNameThatIsVeryLongIndeed": "SMTP server took it at 10:20:30, TestHandlerNameThatIsVeryLongIndeed",
 	} {
 		if got := Text(in); got != want {
@@ -93,6 +104,7 @@ func TestErrorsLoseTheForeignPart(t *testing.T) {
 		"foreign":     {fmt.Errorf("bunker error: %w", Foreign("Ann said no")), "bunker error: [hidden]"},
 		"opaque":      {fmt.Errorf("not known: %w", Opaque(fmt.Errorf("x: %w", answer))), "not known: x: answer 550"},
 		"quoted":      {fmt.Errorf("invalid name %q, '%s' is reserved", `Ann "S"`, "ann"), "invalid name [hidden], [hidden] is reserved"},
+		"certificate": {fmt.Errorf("tls: %w", x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"ann-smith.example"}}, Host: "mx.a.test"}), "tls: the certificate is for another name"},
 		"reworded":    {reworded{answer}, "answer 550"},
 	} {
 		if got := Error(c.err); got != c.want {
@@ -133,7 +145,7 @@ func TestLevel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if l.Core().Enabled(want-1) || !l.Core().Enabled(want) {
+		if want > zapcore.DebugLevel && l.Core().Enabled(want-1) || !l.Core().Enabled(want) {
 			t.Errorf("level %q does not start at %s", in, want)
 		}
 	}

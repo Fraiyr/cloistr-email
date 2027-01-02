@@ -321,8 +321,7 @@ func (s *Service) RegisterAddress(ctx context.Context, npub, localPart, displayN
 	}
 
 	s.logger.Info("Registered unified address",
-		zap.String("npub", npub[:16]+"..."),
-		zap.String("domain", logsafe.Domain(addr.Email)))
+		zap.String("npub", npub[:16]+"..."))
 
 	return addr, nil
 }

@@ -20,6 +20,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ComposeFields, ServerDraftRequest } from '../lib/server-draft'
 import { AxiosError, AxiosHeaders } from 'axios'
 import { claimDrafts, loadDraft, saveDraft } from '../lib/draft-autosave'
+import { unsentState } from '../lib/unsent'
+import { adoptAccount, releaseAccount } from '../lib/page-account'
 
 const created: ServerDraftRequest[] = []
 const updated: Array<{ id: string; req: ServerDraftRequest }> = []
@@ -223,6 +225,25 @@ describe('server drafts: encryption mode', () => {
     expect(last.id).toBe('srv-1')
     expect(last.req.body).toBe('')
     expect(last.req.subject).toBe('')
+    // Drafts holds nothing of it now: signing out must ask, and nothing says "saved".
+    await screen.findByText(/Not saved in Drafts/, undefined, WAIT)
+    expect(unsentState()).toBe('unsaved')
+    expect(screen.queryByText('Draft saved')).toBeNull()
+
+    // Back to no encryption: it is saved again.
+    fireEvent.click(screen.getByDisplayValue('none'))
+    await waitFor(() => expect(unsentState()).toBe('saved'), WAIT)
+    expect(updated[updated.length - 1].req.body).toBe('secret plan')
+  }, 30000)
+
+  it('attached files are never in a draft, and signing out is told so', async () => {
+    await renderAt('/compose')
+    const file = new File(['x'], 'plan.txt', { type: 'text/plain' })
+    fireEvent.change(document.querySelector('input[type=file]') as HTMLInputElement, { target: { files: [file] } })
+    await screen.findByText(/plan\.txt/)
+    expect(unsentState()).toBe('unsaved')
+    fireEvent.change(screen.getByPlaceholderText('Write your message...'), { target: { value: 'see the plan' } })
+    await waitFor(() => expect(unsentState()).toBe('saved-without-files'), WAIT)
   }, 20000)
 })
 
@@ -276,6 +297,20 @@ describe('the copy on this device', () => {
     await waitFor(() => expect(loadDraft('email_draft_compose')).toMatchObject({ serverId: 'srv-1', body: '' }), WAIT)
     cleanup()
   }
+
+  it('text restored after a failed save goes to the same draft, not a second one', async () => {
+    await renderAt('/compose')
+    type('first')
+    await waitFor(() => expect(created).toHaveLength(1), WAIT)
+    await waitFor(() => expect(loadDraft('email_draft_compose')?.body).toBe(''), WAIT)
+    type('first and more')
+    await waitFor(() => expect(loadDraft('email_draft_compose')?.body).toBe('first and more'), WAIT)
+    cleanup()
+    await renderAt('/compose')
+    type('first and more, again')
+    await waitFor(() => expect(updated.some((u) => u.id === 'srv-1' && u.req.body === 'first and more, again')).toBe(true), WAIT)
+    expect(created).toHaveLength(1)
+  }, 30000)
 
   it('a reload while the server is down keeps the draft, says so, and tries again', async () => {
     await savedAndLeft()
@@ -331,4 +366,16 @@ describe('the copy on this device', () => {
     claimDrafts('me')
     expect(loadDraft('email_draft_compose')?.body).toBe('readable words')
   }, 30000)
+})
+
+describe('the signature', () => {
+  afterEach(releaseAccount)
+  it("is the account's own, not the one of somebody else in this browser", async () => {
+    localStorage.setItem('email_signature@me', 'Ann')
+    localStorage.setItem('email_signature@other', 'Bob')
+    adoptAccount('me')
+    await renderAt('/compose')
+    await waitFor(() => expect(screen.getByDisplayValue(/Ann/)).toBeTruthy())
+    expect(screen.queryByDisplayValue(/Bob/)).toBeNull()
+  })
 })

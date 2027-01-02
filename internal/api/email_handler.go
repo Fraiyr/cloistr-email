@@ -196,7 +196,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case stderrors.Is(err, identity.ErrNoUnifiedAddress),
 			stderrors.Is(err, identity.ErrAddressNotVerified):
-			errors.Forbidden("SENDER_ADDRESS_REQUIRED", err.Error()).WriteResponse(w)
+			errors.Forbidden("SENDER_ADDRESS_REQUIRED", "You need a Cloistr address before you can send mail. You choose it in Me.").WriteResponse(w)
 		case stderrors.Is(err, identity.ErrFromAddressMismatch),
 			stderrors.Is(err, identity.ErrAddressOwnershipMismatch):
 			errors.Forbidden("SENDER_ADDRESS_MISMATCH", err.Error()).WriteResponse(w)
@@ -249,6 +249,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 		Status:         "sent",
 		MessageID:      result.MessageID,
 		EncryptionMode: req.EncryptionMode,
+		FilesNotKept:   result.FilesNotKept,
 	}
 
 	if !result.Success {
@@ -269,7 +270,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("Email sent via v2 endpoint",
 		zap.Bool("success", result.Success),
 		zap.String("message_id", result.MessageID),
-		zap.Int("recipients", len(req.To)))
+		zap.Int("recipient_count", len(req.To)))
 
 	if !result.Success {
 		release()

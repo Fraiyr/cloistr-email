@@ -67,7 +67,18 @@ func NewNIP05Resolver(logger *zap.Logger) *NIP05Resolver {
 		lookupIP:        defaultLookupIP,
 		allowAddr:       defaultAllowAddr,
 	}
-	r.client = &http.Client{
+	r.client = r.publicClient()
+	return r
+}
+
+// NewPublicHTTPClient is an HTTP client for hosts that a stranger chooses: it
+// connects to public addresses only and follows no redirects.
+func NewPublicHTTPClient() *http.Client {
+	return (&NIP05Resolver{lookupIP: defaultLookupIP, allowAddr: defaultAllowAddr}).publicClient()
+}
+
+func (r *NIP05Resolver) publicClient() *http.Client {
+	return &http.Client{
 		Timeout: nip05HTTPTimeout,
 		Transport: &http.Transport{
 			// Every connection goes through dialPublic; no proxy, so the
@@ -85,7 +96,6 @@ func NewNIP05Resolver(logger *zap.Logger) *NIP05Resolver {
 			return errors.New("NIP-05 endpoint redirected; redirects are not followed")
 		},
 	}
-	return r
 }
 
 // ResolvePubkey looks up the npub for an email address using NIP-05
@@ -116,7 +126,7 @@ func (r *NIP05Resolver) ResolvePubkey(ctx context.Context, email string) (string
 	r.cacheMu.RLock()
 	if entry, ok := r.cache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
 		r.cacheMu.RUnlock()
-		r.logger.Debug("NIP-05 cache hit", zap.String("domain", logsafe.Domain(email)))
+		r.logger.Debug("NIP-05 cache hit")
 		metrics.NIP05LookupsTotal.WithLabelValues("cached").Inc()
 		return entry.pubkey, nil
 	}
@@ -216,7 +226,6 @@ func (r *NIP05Resolver) ResolvePubkey(ctx context.Context, email string) (string
 	r.cacheMu.Unlock()
 
 	r.logger.Info("NIP-05 resolved",
-		zap.String("domain", logsafe.Domain(email)),
 		zap.String("pubkey", truncatePubkey(pubkey)))
 
 	return pubkey, nil

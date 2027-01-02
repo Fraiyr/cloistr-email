@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 )
 
@@ -50,6 +51,11 @@ var (
 	errNoMailServer = errors.New("no mail server for this domain")
 	// errRefusedAddress: the server refused this recipient, not the message.
 	errRefusedAddress = errors.New("recipient refused")
+	// errTLS: no encrypted connection could be made with the server.
+	errTLS = errors.New("no encrypted connection")
+	// errTLSPolicy: the domain asks for a verified connection to a server it
+	// names, and this one is not.
+	errTLSPolicy = errors.New("the domain's encryption policy is not met")
 
 	// ErrNotKnown: the server had the whole message and never said whether it
 	// took it. Neither another server nor a later try may be used: the recipient
@@ -166,6 +172,12 @@ func Reason(err error) (text string, later bool) {
 	switch {
 	case errors.Is(err, ErrNotKnown):
 		return "their mail server did not confirm it. It may have arrived. Ask before you send it again", false
+	case errors.Is(err, encryption.ErrNotPublic):
+		return "their domain names a mail server that cannot be reached from the internet", false
+	case errors.Is(err, errTLSPolicy):
+		return "their domain accepts mail only over a verified encrypted connection, and their mail server could not give one", true
+	case errors.Is(err, errTLS):
+		return "no encrypted connection to their mail server was possible, and this message is not sent without one", true
 	case errors.Is(err, errBadAddress):
 		return "this is not an email address", false
 	case errors.As(err, &answer) && answer.Code >= 500:

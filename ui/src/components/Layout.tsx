@@ -12,8 +12,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { SIGNER_URL } from '../lib/serviceConfig'
 import { emailAPI, endServerSession } from '../lib/api'
 import { claimDrafts, clearAllDrafts } from '../lib/draft-autosave'
+import { claimPrefs } from '../lib/account-prefs'
 import { adoptAccount, isAccountReplaced, releaseAccount, useAccountReplaced } from '../lib/page-account'
 import AccountReplaced from './AccountReplaced'
+import { unsentState } from '../lib/unsent'
 
 /**
  * Key for the desktop icons-only preference.
@@ -176,6 +178,7 @@ export default function Layout() {
     pageOwner.current = user.pubkey
     if (adoptAccount(user.pubkey, getAuthHeaders?.()?.Authorization?.replace(/^Bearer /, ''))) queryClient.clear()
     claimDrafts(user.pubkey)
+    claimPrefs(user.pubkey)
   }
   useEffect(() => releaseAccount, [])
   const replaced = useAccountReplaced() || (!!user?.pubkey && user.pubkey !== pageOwner.current)
@@ -274,11 +277,20 @@ export default function Layout() {
               // The stored session may be somebody else's by now; it is not
               // this page's to end.
               if (isAccountReplaced()) return
+              const unsent = unsentState()
+              if (unsent === 'unsaved' && !confirm('Your message is not saved yet. Sign out and lose it?')) return
+              if (unsent === 'saved-without-files' && !confirm('Your message is saved in Drafts, but the attached files are not. Sign out and lose the files?')) return
               // Saved drafts can hold decrypted text: none survive sign-out.
               clearAllDrafts()
               endServerSession()
               logout()
-              navigate('/login')
+              const notice = {
+                none: null,
+                unsaved: null,
+                saved: 'Your message is saved in Drafts.',
+                'saved-without-files': 'Your message is saved in Drafts. The attached files are not.',
+              }[unsent]
+              navigate('/login', notice ? { state: { notice } } : undefined)
             },
           }}
         />

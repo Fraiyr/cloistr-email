@@ -30,7 +30,7 @@ import { useLoginWithSigner } from '../hooks/useLoginWithSigner'
 import { SIGNER_URL, SIGNER_HOST } from '../lib/serviceConfig'
 
 export const FEATURES = [
-  { icon: '🔑', title: 'Your keys, your inbox', body: 'Your Nostr identity is your login. No passwords to leak, no account to lose.' },
+  { icon: '🔑', title: 'Your keys, your inbox', body: 'Your Nostr key is your identity. Sign in with a username and password, or with your own signer.' },
   { icon: '🔒', title: 'Encryption when you want it', body: 'Messages start as ordinary email. When you write to someone with a Nostr identity, you can choose to end-to-end encrypt the message in Compose.' },
   { icon: '✉️', title: 'Real email, too', body: 'Send and receive with the rest of the world over SMTP. One address for Nostr, email, and Lightning.' },
 ]
@@ -45,6 +45,7 @@ export default function LoginPage() {
   // detects repeated /login ↔ protected-route oscillation. Show it here so the
   // user knows something went wrong and can take action (sign in manually).
   const location = useLocation()
+  const notice = (location.state as { notice?: string } | null)?.notice ?? null
   const locationError = (location.state as { authError?: string } | null)?.authError ?? null
 
   const handleClose = async () => {
@@ -85,6 +86,11 @@ export default function LoginPage() {
           Nostr-native email, with end-to-end encryption when you choose it. One address for email, Nostr, and Lightning.
         </p>
 
+        {notice && (
+          <p role="status" className="mb-6 rounded-lg border border-[var(--cloistr-border)] px-4 py-3 text-sm">
+            {notice}
+          </p>
+        )}
         {displayError && (
           <div className="mb-6 rounded-lg border border-[var(--cloistr-error,#f87171)]/40 bg-[var(--cloistr-error,#f87171)]/10 px-4 py-3 text-sm text-[var(--cloistr-error,#dc2626)]">
             {displayError}
