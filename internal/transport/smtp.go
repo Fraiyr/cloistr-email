@@ -465,6 +465,9 @@ func headerSafe(v string) string { return headerBreaks.Replace(v) }
 // which breaks its DKIM signature.
 const maxFoldedLine = 78
 
+// maxMessageID leaves room for the header's name on a line of 998 characters.
+const maxMessageID = 900
+
 // foldIDHeader writes "Name: <id1> <id2> ...\r\n", folding with CRLF and a
 // space between ids so no line passes maxFoldedLine unless one id alone does.
 // A reader unfolds it back to the ids joined by single spaces, which is the
@@ -489,15 +492,16 @@ func foldIDHeader(name string, ids []string) string {
 // messageIDs turns In-Reply-To / References input into bare message ids,
 // ready to be wrapped in one pair of angle brackets. Callers pass ids as
 // stored, which may already carry brackets, or several ids in one string.
-// Anything that is not a single id-left@id-right token is dropped, and an id
-// given twice is kept once, first place wins.
+// Anything that is not a single id-left@id-right token is dropped, as is an id
+// too long for a header line: with a stranger's giant id in it our reply could
+// not be sent. An id given twice is kept once, first place wins.
 func messageIDs(vs ...string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, v := range vs {
 		for _, tok := range strings.Fields(headerSafe(v)) {
 			id := strings.Trim(tok, "<>")
-			if id == "" || strings.ContainsAny(id, "<>") || strings.Count(id, "@") != 1 ||
+			if id == "" || len(id) > maxMessageID || strings.ContainsAny(id, "<>") || strings.Count(id, "@") != 1 ||
 				strings.HasPrefix(id, "@") || strings.HasSuffix(id, "@") || seen[id] {
 				continue
 			}

@@ -54,6 +54,7 @@ func TestMessageIDs(t *testing.T) {
 		{[]string{"<a@b>"}, []string{"a@b"}},
 		{[]string{"<<a@b>>"}, []string{"a@b"}},
 		{[]string{"<a@b> <c@d>", "a@b"}, []string{"a@b", "c@d"}},
+		{[]string{strings.Repeat("x", 1000) + "@y", "a@b"}, []string{"a@b"}}, // no room on a line
 		{[]string{"not-an-id", "@x", "x@", "a@b@c", ""}, nil},
 		{[]string{"x@y>\r\nX-Injected: 1\r\n<z"}, []string{"x@y"}},
 	}
