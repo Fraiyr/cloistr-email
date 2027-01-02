@@ -79,6 +79,8 @@ test:unit:
 
 test:lint:
   extends: [.go-lint, .cloistr-rules]
+  # The shared job only advises; here a finding stops the merge.
+  allow_failure: false
 
 # UI unit tests (vitest, node environment — no browser required).
 # Runs in the same test stage as the Go suite so a failing test blocks build.
