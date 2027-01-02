@@ -14,6 +14,8 @@ export interface ComposeDraft {
   subject: string
   body: string
   encryptionMode: EncryptionMode
+  /** Saved before the account's setting was known: encryptionMode is nobody's choice. */
+  modeOpen?: boolean
   showCc: boolean
   savedAt: number
   /** The server's copy, once there is one. With every field empty it stands for the whole draft. */
