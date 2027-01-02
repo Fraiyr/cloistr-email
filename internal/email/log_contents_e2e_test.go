@@ -163,7 +163,7 @@ func TestNoLineHoldsPersonalContent(t *testing.T) {
 
 	// Out: one recipient is refused.
 	host, port := chattyServer(t)
-	smtpOut, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: host, Port: port, Timeout: 5 * time.Second}, nil, logger)
+	smtpOut, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: host, Port: port, Timeout: 5 * time.Second}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestNoLineHoldsPersonalContent(t *testing.T) {
 	sk := nostr.GeneratePrivateKey()
 	enc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: pub}}, logger)
 	ids := identity.NewService(staticAddressStore{&identity.UnifiedAddress{Npub: pub, LocalPart: strings.Split(addr, "@")[0], Email: addr, Verified: true}}, nopResolver{}, logger)
-	svc := NewService(ids, manager, enc, db, logger).WithBlossom([]blossom.Server{{URL: "http://127.0.0.1:1", Priority: 0}}, 1)
+	svc := NewService(ids, manager, db, logger).WithBlossom([]blossom.Server{{URL: "http://127.0.0.1:1", Priority: 0}}, 1)
 	queue := transport.NewOutboundQueue(db.DB(), logger)
 	queue.OnGivenUp(svc.TellGivenUp)
 	svc.WithQueue(queue)

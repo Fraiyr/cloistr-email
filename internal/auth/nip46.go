@@ -2,22 +2,12 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 	"sync"
 	"time"
 
-	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
-	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
-	"github.com/nbd-wtf/go-nostr"
-	"github.com/nbd-wtf/go-nostr/nip04"
-	"github.com/nbd-wtf/go-nostr/nip44"
 	"go.uber.org/zap"
 )
 
@@ -27,19 +17,11 @@ type signerSessionEntry struct {
 	expires time.Time
 }
 
-// NIP46Handler manages NIP-46 authentication with nsecbunker
+// NIP46Handler checks sessions: Mail's own, and those of the Cloistr signer. It
+// holds no connection to anybody's signer and no key.
 type NIP46Handler struct {
-	relayURL     string
 	sessionStore SessionStore
 	logger       *zap.Logger
-
-	// Client keypair (ephemeral, generated per-instance)
-	clientPrivateKey string
-	clientPublicKey  string
-
-	// Active connections to bunkers
-	mu          sync.RWMutex
-	connections map[string]*BunkerConnection
 
 	// Unified-auth: validate tokens against the Cloistr signer service.
 	// Empty signerURL disables the fallback branch entirely.
@@ -47,11 +29,6 @@ type NIP46Handler struct {
 	httpClient   *http.Client
 	sessionMu    sync.RWMutex
 	sessionCache map[string]signerSessionEntry
-
-	// nostrConnectRelay is used for the signer-as-bunker bootstrap (Option D).
-	// InitiateNostrConnect posts a nostrconnect:// URI to this relay and waits
-	// for the signer to publish a kind-24133 ACK.
-	nostrConnectRelay string
 }
 
 // SessionStore interface for managing sessions
@@ -96,63 +73,14 @@ type ChallengeData struct {
 	CreatedAt        int64  `json:"created_at"`
 }
 
-// BunkerConnection represents an active connection to a bunker
-type BunkerConnection struct {
-	BunkerPubkey     string
-	UserPubkey       string
-	RelayURL         string
-	Secret           string
-	ClientPrivateKey string
-	Connected        bool
-	LastActivity     time.Time
-}
-
-// BunkerURL represents a parsed bunker:// URL
-type BunkerURL struct {
-	BunkerPubkey string
-	RelayURL     string
-	Secret       string
-}
-
-// NIP46Request represents a NIP-46 JSON-RPC request
-type NIP46Request struct {
-	ID     string   `json:"id"`
-	Method string   `json:"method"`
-	Params []string `json:"params"`
-}
-
-// NIP46Response represents a NIP-46 JSON-RPC response
-type NIP46Response struct {
-	ID     string `json:"id"`
-	Result string `json:"result,omitempty"`
-	Error  string `json:"error,omitempty"`
-}
-
-// NewNIP46Handler creates a new NIP-46 auth handler
-func NewNIP46Handler(
-	relayURL string,
-	sessionStore SessionStore,
-	logger *zap.Logger,
-) (*NIP46Handler, error) {
-	logger.Info("Initializing NIP-46 auth handler", zap.String("relay_url", relayURL))
-
-	// Generate ephemeral client keypair
-	clientPrivateKey := generatePrivateKey()
-	clientPubkey, err := nostr.GetPublicKey(clientPrivateKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to derive public key: %w", err)
-	}
-
+// NewNIP46Handler creates a handler over the given session store.
+func NewNIP46Handler(sessionStore SessionStore, logger *zap.Logger) *NIP46Handler {
 	return &NIP46Handler{
-		relayURL:         relayURL,
-		sessionStore:     sessionStore,
-		logger:           logger,
-		clientPrivateKey: clientPrivateKey,
-		clientPublicKey:  clientPubkey,
-		connections:      make(map[string]*BunkerConnection),
-		httpClient:       &http.Client{Timeout: 5 * time.Second},
-		sessionCache:     make(map[string]signerSessionEntry),
-	}, nil
+		sessionStore: sessionStore,
+		logger:       logger,
+		httpClient:   &http.Client{Timeout: 5 * time.Second},
+		sessionCache: make(map[string]signerSessionEntry),
+	}
 }
 
 // WithSignerURL configures the handler to fall back to the Cloistr signer
@@ -162,56 +90,6 @@ func NewNIP46Handler(
 func (h *NIP46Handler) WithSignerURL(signerURL string) {
 	h.signerURL = signerURL
 }
-
-// WithNostrConnectRelay sets the relay used for the Option D signer-as-bunker
-// bootstrap.  Must be called before InitiateNostrConnect is used; safe to call
-// from main after construction.
-func (h *NIP46Handler) WithNostrConnectRelay(relayURL string) {
-	h.nostrConnectRelay = relayURL
-}
-
-// ParseBunkerURL parses a bunker:// URL
-// Format: bunker://<bunker-pubkey>?relay=<wss://relay>&secret=<optional-secret>
-func ParseBunkerURL(bunkerURL string) (*BunkerURL, error) {
-	if !strings.HasPrefix(bunkerURL, "bunker://") {
-		return nil, fmt.Errorf("%w: must start with bunker://", ErrInvalidBunkerURL)
-	}
-
-	// Remove the bunker:// prefix
-	rest := strings.TrimPrefix(bunkerURL, "bunker://")
-
-	// Split pubkey from query string
-	parts := strings.SplitN(rest, "?", 2)
-	if len(parts) < 2 {
-		return nil, fmt.Errorf("%w: missing query parameters", ErrInvalidBunkerURL)
-	}
-
-	bunkerPubkey := parts[0]
-	if len(bunkerPubkey) != 64 {
-		return nil, fmt.Errorf("%w: pubkey must be 64 hex characters", ErrInvalidBunkerURL)
-	}
-
-	// Parse query parameters
-	query, err := url.ParseQuery(parts[1])
-	if err != nil {
-		return nil, fmt.Errorf("%w: malformed query parameters", ErrInvalidBunkerURL)
-	}
-
-	relayURL := query.Get("relay")
-	if relayURL == "" {
-		return nil, fmt.Errorf("%w: missing relay parameter", ErrInvalidBunkerURL)
-	}
-
-	return &BunkerURL{
-		BunkerPubkey: bunkerPubkey,
-		RelayURL:     relayURL,
-		Secret:       query.Get("secret"),
-	}, nil
-}
-
-// ErrInvalidBunkerURL is wrapped by every ParseBunkerURL error. Their texts are
-// fixed and never quote the input.
-var ErrInvalidBunkerURL = errors.New("invalid bunker URL")
 
 // ValidateSession validates an existing session token.
 //
@@ -329,172 +207,12 @@ func min(a, b int) int {
 	return b
 }
 
-// SignEvent signs a Nostr event using NIP-46 remote signing
-func (h *NIP46Handler) SignEvent(ctx context.Context, userPubkey string, event *nostr.Event) error {
-	h.logger.Debug("Signing event with NIP-46", zap.String("user_pubkey", userPubkey))
-
-	// Get the connection for this user
-	h.mu.RLock()
-	conn, ok := h.connections[userPubkey]
-	h.mu.RUnlock()
-
-	if !ok || !conn.Connected {
-		return encryption.ErrNoSignerConnection
-	}
-
-	unsigned, err := json.Marshal(map[string]interface{}{
-		"kind":       event.Kind,
-		"content":    event.Content,
-		"tags":       event.Tags,
-		"created_at": event.CreatedAt,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to encode event: %w", err)
-	}
-	result, err := h.askSigner(ctx, conn, "sign_event", string(unsigned))
-	if err != nil {
-		return err
-	}
-	var signedEvent nostr.Event
-	if err := json.Unmarshal([]byte(result), &signedEvent); err != nil {
-		return fmt.Errorf("failed to parse signed event: %w", err)
-	}
-	event.ID = signedEvent.ID
-	event.PubKey = signedEvent.PubKey
-	event.Sig = signedEvent.Sig
-	return nil
-}
-
-// signerAnswerTime is how long a person's signer may take to answer.
-const signerAnswerTime = 30 * time.Second
-
-// askSigner sends one NIP-46 request to the user's remote signer and waits for
-// its answer. What counts is the answer: it may come without the relay's OK.
-func (h *NIP46Handler) askSigner(ctx context.Context, conn *BunkerConnection, method string, params ...string) (string, error) {
-	conversationKey, err := nip44.GenerateConversationKey(conn.BunkerPubkey, conn.ClientPrivateKey)
-	if err != nil {
-		return "", fmt.Errorf("failed to derive the key shared with the signer: %w", err)
-	}
-	request := NIP46Request{ID: generateRandomHex(16), Method: method, Params: params}
-	requestJSON, err := json.Marshal(request)
-	if err != nil {
-		return "", fmt.Errorf("failed to encode request: %w", err)
-	}
-	content, err := nip44.Encrypt(string(requestJSON), conversationKey)
-	if err != nil {
-		return "", fmt.Errorf("failed to encrypt request: %w", err)
-	}
-	reqEvent := nostr.Event{
-		Kind:      24133,
-		CreatedAt: nostr.Now(),
-		Tags:      nostr.Tags{{"p", conn.BunkerPubkey}},
-		Content:   content,
-	}
-	if err := reqEvent.Sign(conn.ClientPrivateKey); err != nil { // sets PubKey
-		return "", fmt.Errorf("failed to sign request event: %w", err)
-	}
-
-	ctx, cancel := context.WithTimeoutCause(ctx, signerAnswerTime, fmt.Errorf("the signer did not answer %s in time", method))
-	defer cancel()
-	relay, err := nostr.RelayConnect(ctx, conn.RelayURL)
-	if err != nil {
-		return "", fmt.Errorf("failed to connect to relay: %w", err)
-	}
-	defer func() { _ = relay.Close() }()
-	sub, err := relay.Subscribe(ctx, nostr.Filters{{
-		Kinds:   []int{24133},
-		Authors: []string{conn.BunkerPubkey},
-		Tags:    nostr.TagMap{"p": []string{reqEvent.PubKey}},
-		Since:   &reqEvent.CreatedAt,
-	}})
-	if err != nil {
-		return "", fmt.Errorf("failed to subscribe at relay: %w", err)
-	}
-	defer sub.Unsub()
-
-	// Beside the wait: the answer can come before the OK, or instead of it.
-	published := make(chan error, 1)
-	go func() { published <- relay.Publish(ctx, reqEvent) }()
-	for {
-		select {
-		case err := <-published:
-			if err != nil && !errors.Is(err, nostr.ErrNoOK) {
-				return "", fmt.Errorf("failed to publish request to relay: %w", err)
-			}
-		case ev, ok := <-sub.Events:
-			if !ok { // the relay hung up, or the time is over
-				if ctx.Err() != nil {
-					return "", context.Cause(ctx)
-				}
-				return "", errSignerRelayLost
-			}
-			var response NIP46Response
-			decrypted, err := nip44.Decrypt(ev.Content, conversationKey)
-			if err != nil || json.Unmarshal([]byte(decrypted), &response) != nil || response.ID != request.ID {
-				continue
-			}
-			if response.Error != "" {
-				return "", fmt.Errorf("bunker error: %w", logsafe.Foreign(response.Error))
-			}
-			return response.Result, nil
-		case <-ctx.Done():
-			return "", context.Cause(ctx)
-		}
-	}
-}
-
-// errSignerRelayLost: the relay hung up before the signer's answer came.
-var errSignerRelayLost = errors.New("the connection to the signer's relay was lost before it answered")
-
-// EncryptContent encrypts content using NIP-44 via the bunker
-func (h *NIP46Handler) EncryptContent(ctx context.Context, userPubkey string, recipientPubkey string, plaintext string) (string, error) {
-	h.logger.Debug("Encrypting content via NIP-46",
-		zap.String("user_pubkey", userPubkey),
-		zap.String("recipient_pubkey", recipientPubkey))
-
-	h.mu.RLock()
-	conn, ok := h.connections[userPubkey]
-	h.mu.RUnlock()
-
-	if !ok || !conn.Connected {
-		return "", encryption.ErrNoSignerConnection
-	}
-
-	return h.askSigner(ctx, conn, "nip44_encrypt", recipientPubkey, plaintext)
-}
-
-// DecryptContent decrypts content using NIP-44 via the bunker
-func (h *NIP46Handler) DecryptContent(ctx context.Context, userPubkey string, senderPubkey string, ciphertext string) (string, error) {
-	h.logger.Debug("Decrypting content via NIP-46",
-		zap.String("user_pubkey", userPubkey),
-		zap.String("sender_pubkey", senderPubkey))
-
-	h.mu.RLock()
-	conn, ok := h.connections[userPubkey]
-	h.mu.RUnlock()
-
-	if !ok || !conn.Connected {
-		return "", encryption.ErrNoSignerConnection
-	}
-
-	return h.askSigner(ctx, conn, "nip44_decrypt", senderPubkey, ciphertext)
-}
-
-// GetUserPublicKey returns the user's public key (same as userID in Nostr)
-func (h *NIP46Handler) GetUserPublicKey(ctx context.Context, userID string) (string, error) {
-	return userID, nil
-}
-
-// Logout invalidates a session and disconnects from bunker.
+// Logout invalidates a session.
 //
 // A signer token has no stored session, so no ID: only what this process
 // remembers about it is dropped, and its next use asks the signer again.
 func (h *NIP46Handler) Logout(ctx context.Context, session *Session) error {
 	h.logger.Debug("Logging out session")
-
-	h.mu.Lock()
-	delete(h.connections, session.UserID)
-	h.mu.Unlock()
 
 	h.sessionMu.Lock()
 	delete(h.sessionCache, session.Token)
@@ -504,217 +222,4 @@ func (h *NIP46Handler) Logout(ctx context.Context, session *Session) error {
 		return nil
 	}
 	return h.sessionStore.DeleteSession(ctx, session.ID)
-}
-
-// HasBunkerConnection reports whether the user has a live, connected bunker
-// session.  Thread-safe; safe to call from any goroutine.
-func (h *NIP46Handler) HasBunkerConnection(userPubkey string) bool {
-	h.mu.RLock()
-	conn := h.connections[userPubkey]
-	h.mu.RUnlock()
-	return conn != nil && conn.Connected
-}
-
-// InitiateNostrConnect creates an ephemeral keypair, builds a nostrconnect://
-// URI, persists the bootstrap state in Redis (TTL 90s), and starts a
-// background goroutine that listens on the relay for the signer's ACK.
-//
-// Crypto flow:
-//   - clientPrivKey is a fresh random secp256k1 scalar (nostr.GeneratePrivateKey)
-//   - The signer ACK is a kind-24133 event signed by userPubkey and p-tagged to
-//     clientPubkey.  Its content is NIP-44 encrypted using the conversation key
-//     derived as: nip44.GenerateConversationKey(userPubkey, clientPrivKey)
-//     i.e. ECDH(clientPrivKey * G_userPubkey) — our private key against the
-//     user's public key.
-//   - NIP-04 is tried as a fallback if NIP-44 decryption fails (same pattern as
-//     below).
-//   - The JSON-RPC result field is accepted when it equals the secret or is
-//     "ack"/"pong".
-//
-// Returns (uri, nonce, nil) immediately; the goroutine completes asynchronously.
-func (h *NIP46Handler) InitiateNostrConnect(ctx context.Context, userPubkey, relayURL, appName string) (uri string, nonce string, err error) {
-	h.logger.Debug("InitiateNostrConnect",
-		zap.String("user_pubkey", userPubkey[:min(16, len(userPubkey))]+"..."),
-		zap.String("relay_url", relayURL))
-
-	// Generate ephemeral keypair for this bootstrap attempt.
-	clientPrivKey := generatePrivateKey()
-	clientPubkey, err := nostr.GetPublicKey(clientPrivKey)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to derive client public key: %w", err)
-	}
-
-	// Generate random secret (carried in the URI, echoed back in the ACK).
-	secret := generateRandomHex(16)
-
-	// Generate single-use nonce that keys the Redis bootstrap state.
-	nonce = generateRandomHex(16)
-
-	// Build the nostrconnect:// URI.
-	uri = "nostrconnect://" + clientPubkey +
-		"?relay=" + url.QueryEscape(relayURL) +
-		"&secret=" + secret +
-		"&name=" + url.QueryEscape(appName)
-
-	// Persist bootstrap state under key "nc:<nonce>" with a 90s TTL.
-	// We reuse ChallengeData: BunkerPubkey carries userPubkey (the signer
-	// signs as the user's key), Challenge carries the secret.
-	bootstrapData := &ChallengeData{
-		Challenge:        secret,
-		BunkerPubkey:     userPubkey,
-		RelayURL:         relayURL,
-		ClientPrivateKey: clientPrivKey,
-		CreatedAt:        time.Now().Unix(),
-	}
-	if err := h.sessionStore.SetNIP46Challenge(ctx, "nc:"+nonce, bootstrapData, 90*time.Second); err != nil {
-		return "", "", fmt.Errorf("failed to persist nostrconnect bootstrap state: %w", err)
-	}
-
-	// Launch background goroutine — NOT tied to the request context.
-	bgCtx, bgCancel := context.WithTimeout(context.Background(), 90*time.Second)
-	go func() {
-		defer bgCancel()
-		h.awaitNostrConnectACK(bgCtx, nonce, userPubkey, relayURL, clientPrivKey, clientPubkey, secret)
-	}()
-
-	return uri, nonce, nil
-}
-
-// awaitNostrConnectACK is the background goroutine body for InitiateNostrConnect.
-// It connects to the relay, subscribes for the signer's ACK event, validates it,
-// and on success writes the connection into h.connections.
-func (h *NIP46Handler) awaitNostrConnectACK(
-	ctx context.Context,
-	nonce, userPubkey, relayURL, clientPrivKey, clientPubkey, secret string,
-) {
-	logger := h.logger.With(
-		zap.String("user_pubkey", userPubkey[:min(16, len(userPubkey))]+"..."),
-	)
-
-	relay, err := nostr.RelayConnect(ctx, relayURL)
-	if err != nil {
-		logger.Warn("nostrconnect: failed to connect to relay", zap.Error(err))
-		h.cleanupBootstrapState(nonce)
-		return
-	}
-	defer func() { _ = relay.Close() }()
-
-	now := nostr.Timestamp(time.Now().Unix())
-	sub, err := relay.Subscribe(ctx, nostr.Filters{
-		{
-			Kinds:   []int{24133},
-			Authors: []string{userPubkey},
-			Tags:    nostr.TagMap{"p": []string{clientPubkey}},
-			Since:   &now,
-		},
-	})
-	if err != nil {
-		logger.Warn("nostrconnect: failed to subscribe", zap.Error(err))
-		h.cleanupBootstrapState(nonce)
-		return
-	}
-	defer sub.Unsub()
-
-	// NIP-44 conversation key: our clientPrivKey against the user's public key.
-	// nip44.GenerateConversationKey(pub, sk) — pubkey first, privkey second.
-	conversationKey, err := nip44.GenerateConversationKey(userPubkey, clientPrivKey)
-	if err != nil {
-		logger.Warn("nostrconnect: failed to generate conversation key", zap.Error(err))
-		h.cleanupBootstrapState(nonce)
-		return
-	}
-
-	for {
-		select {
-		case ev, ok := <-sub.Events:
-			if !ok {
-				logger.Warn("nostrconnect: subscription closed before ACK")
-				h.cleanupBootstrapState(nonce)
-				return
-			}
-
-			// Verify the event signature.
-			sigOK, sigErr := ev.CheckSignature()
-			if sigErr != nil || !sigOK {
-				logger.Warn("nostrconnect: event has invalid signature, skipping")
-				continue
-			}
-
-			// Decrypt with NIP-44, fall back to NIP-04.
-			decrypted, decErr := nip44.Decrypt(ev.Content, conversationKey)
-			if decErr != nil {
-				sharedSecret, ssErr := nip04.ComputeSharedSecret(clientPrivKey, userPubkey)
-				if ssErr != nil {
-					logger.Warn("nostrconnect: failed to compute NIP-04 shared secret, skipping event")
-					continue
-				}
-				decrypted, decErr = nip04.Decrypt(ev.Content, sharedSecret)
-				if decErr != nil {
-					logger.Warn("nostrconnect: failed to decrypt event content, skipping")
-					continue
-				}
-			}
-
-			var response NIP46Response
-			if jsonErr := json.Unmarshal([]byte(decrypted), &response); jsonErr != nil {
-				logger.Warn("nostrconnect: failed to parse JSON-RPC response, skipping")
-				continue
-			}
-
-			// Accept as ACK when: result equals our secret, or "ack", or "pong".
-			result := response.Result
-			if result != secret && result != "ack" && result != "pong" {
-				if response.Error != "" {
-					logger.Warn("nostrconnect: signer returned error")
-				} else {
-					logger.Warn("nostrconnect: unexpected result, not an ACK")
-				}
-				continue
-			}
-
-			// Success — register the connection.
-			h.mu.Lock()
-			h.connections[userPubkey] = &BunkerConnection{
-				// BunkerPubkey == userPubkey: the signer signs as the user's key.
-				BunkerPubkey:     userPubkey,
-				UserPubkey:       userPubkey,
-				RelayURL:         relayURL,
-				ClientPrivateKey: clientPrivKey,
-				Connected:        true,
-				LastActivity:     time.Now(),
-			}
-			h.mu.Unlock()
-
-			h.cleanupBootstrapState(nonce)
-			logger.Info("nostrconnect: bunker connection established via signer ACK")
-			return
-
-		case <-ctx.Done():
-			logger.Warn("nostrconnect: timed out waiting for signer ACK")
-			h.cleanupBootstrapState(nonce)
-			return
-		}
-	}
-}
-
-// cleanupBootstrapState removes the Redis nostrconnect bootstrap key.
-// Errors are logged and swallowed — the key has a TTL so it will expire anyway.
-func (h *NIP46Handler) cleanupBootstrapState(nonce string) {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := h.sessionStore.DeleteNIP46Challenge(cleanupCtx, "nc:"+nonce); err != nil {
-		h.logger.Debug("nostrconnect: failed to clean up bootstrap state", zap.Error(err))
-	}
-}
-
-// Helper functions
-
-func generatePrivateKey() string {
-	return nostr.GeneratePrivateKey()
-}
-
-func generateRandomHex(length int) string {
-	bytes := make([]byte, length)
-	rand.Read(bytes)
-	return hex.EncodeToString(bytes)
 }
