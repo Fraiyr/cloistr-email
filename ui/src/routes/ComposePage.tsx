@@ -915,9 +915,10 @@ export default function ComposePage() {
                 className="mt-1 w-4 h-4 text-cloistr-primary"
               />
               <div className="ml-3">
-                <span className="font-medium">Encrypted by the server</span>
+                <span className="font-medium">On our server, with your signer app</span>
                 <p className="text-sm text-cloistr-text-muted">
-                  Our server encrypts the text, not the subject. For one recipient, without attachments.
+                  Our server sees the text for a moment. The subject is not encrypted. For one recipient, without
+                  attachments.
                   {!canEncrypt && ' The recipient needs a Nostr key.'}
                 </p>
               </div>
@@ -937,7 +938,7 @@ export default function ComposePage() {
               />
               <div className="ml-3">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium">Encrypted on this device</span>
+                  <span className="font-medium">In your browser (recommended)</span>
                   {hasNip44 && (
                     <span className="px-2 py-0.5 bg-cloistr-success/10 text-cloistr-success text-xs rounded">
                       End-to-end

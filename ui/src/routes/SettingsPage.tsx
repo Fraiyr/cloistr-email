@@ -69,8 +69,8 @@ export default function SettingsPage() {
               className="min-h-[44px] max-w-full px-3 py-2 border border-cloistr-border rounded"
             >
               <option value="none">None (ordinary email)</option>
-              <option value="server">Encrypted by the server</option>
-              <option value="client">Encrypted on this device (end-to-end)</option>
+              <option value="server">On our server, with your signer app: our server sees the text for a moment</option>
+              <option value="client">In your browser: only you and the recipient can read it (recommended)</option>
             </select>
             {capResponse?.data && !capResponse.data.has_nip46 && encryptionMethod === 'server' && (
               <p className="mt-1 text-xs text-cloistr-warning">
