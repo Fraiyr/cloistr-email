@@ -4,7 +4,6 @@ import { encryptionAPI, keyAPI } from '../lib/api'
 import { SIGNATURE, readSignature, writePref } from '../lib/account-prefs'
 import type { EncryptionMode } from '../lib/nostr'
 import OldEncryptNotice from '../components/OldEncryptNotice'
-import ServerModeGoneNotice from '../components/ServerModeGoneNotice'
 
 /** Whoever had chosen encryption on our server, which is gone, starts encrypted. */
 const startMode = (stored: EncryptionMode | 'server'): EncryptionMode => (stored === 'server' ? 'client' : stored)
@@ -63,7 +62,6 @@ export default function SettingsPage() {
 
         <div className="space-y-4">
           <OldEncryptNotice inSettings />
-          <ServerModeGoneNotice />
           <div>
             <label className="block text-sm font-medium text-cloistr-text mb-1">
               Encryption Method

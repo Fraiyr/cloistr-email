@@ -6,9 +6,9 @@ Email with Nostr identity and encryption - SMTP enhanced, not replaced.
 
 Cloistr Email is a Nostr-native email service that:
 
-- **Authenticates via NIP-46/NIP-07** - Users sign in with their Nostr key (nsecbunker or browser extension)
+- **Signs in with a Nostr key** - The browser signs a challenge, through the Cloistr signer, a remote signer or an extension
 - **Signs emails with Nostr keys** - Cryptographic sender verification without DKIM/SPF/DMARC
-- **Encrypts with NIP-44** - Email bodies can be encrypted using Nostr keypairs
+- **Encrypts in the browser (NIP-44)** - Only the sender and the recipients can read an encrypted message; the server holds no signer and no key
 - **Discovers keys via NIP-05** - Look up recipient's Nostr pubkey from their email address
 - **Maintains protocol cooperation** - Doesn't replace SMTP, enhances it
 
@@ -26,15 +26,14 @@ See the RFC documents for our architectural roadmap:
 │            Cloistr Email Service                        │
 ├─────────────────────────────────────────────────────────┤
 │ ┌─────────────────────────────────────────────────────┐ │
-│ │ Auth Module (NIP-46 / NIP-07)                       │ │
-│ │ - NIP-46 remote signing via nsecbunker             │ │
-│ │ - NIP-07 browser extension support                  │ │
+│ │ Auth Module                                         │ │
+│ │ - Checks a challenge signed in the browser          │ │
 │ │ - Session management (Redis)                        │ │
 │ └─────────────────────────────────────────────────────┘ │
 │ ┌─────────────────────────────────────────────────────┐ │
 │ │ Email Signing & Encryption (NIP-44)                 │ │
 │ │ - Nostr signature on outbound emails                │ │
-│ │ - NIP-44 body encryption/decryption                 │ │
+│ │ - Keeps and delivers NIP-44 ciphertext              │ │
 │ │ - Key discovery (NIP-05)                            │ │
 │ │ - X-Nostr-* headers for verification                │ │
 │ └─────────────────────────────────────────────────────┘ │
@@ -59,24 +58,22 @@ See the RFC documents for our architectural roadmap:
 └──────────────────────┘      └──────────────────┘
               ↓                              ↓
 ┌──────────────────────┐      ┌──────────────────┐
-│  Redis               │      │  nsecbunker      │
-│  (sessions, cache)   │      │  (NIP-46 relay)  │
+│  Redis               │      │  Signer          │
+│  (sessions, cache)   │      │  (browser only)  │
 └──────────────────────┘      └──────────────────┘
 ```
 
 ## Key Features
 
-### 1. NIP-46 Authentication
+### 1. Signing in
 
-Users don't enter passwords. Instead:
+Mail has no passwords of its own. Instead:
 
 1. Click "Login with Nostr"
-2. Service sends NIP-46 challenge to nsecbunker
-3. User approves the request (or it auto-approves if trusted)
-4. Service verifies signature, creates session
+2. Service sends a challenge to the browser
+3. The person's signer signs it: the Cloistr signer, a remote signer or an extension
+4. Service verifies the signature, creates a session
 5. User accesses email
-
-**Implementation:** Auth proxy that intercepts SMTP/IMAP authentication and exchanges it for NIP-46.
 
 ### 2. Email Encryption
 
@@ -91,7 +88,7 @@ X-Nostr-Sender: npub1bob...
 <NIP-44 encrypted content>
 ```
 
-Decryption happens transparently when user views email (nsecbunker handles decryption).
+The browser encrypts before sending and decrypts after opening. The server never sees the text.
 
 ### 3. Key Discovery
 
@@ -121,7 +118,7 @@ cloistr-email/
 │       └── main.go                 # Entry point
 ├── internal/
 │   ├── api/                        # REST API handlers
-│   ├── auth/                       # NIP-46/NIP-07 authentication
+│   ├── auth/                       # Sessions and sign-in
 │   ├── config/                     # Configuration
 │   ├── email/                      # Email service layer
 │   ├── encryption/                 # NIP-44 encryption, NIP-05 discovery
@@ -208,9 +205,6 @@ DATABASE_URL=postgres://user:pass@localhost:5432/cloistr_email
 # Cache
 REDIS_URL=redis://localhost:6379
 
-# Nostr
-NSECBUNKER_RELAY_URL=wss://relay.nsecbunker.com
-
 # Service
 LOG_LEVEL=debug
 LISTEN_ADDR=0.0.0.0:8080
@@ -262,7 +256,7 @@ Key metrics:
 
 - **PostgreSQL** - Email storage, user accounts, NIP-05 cache
 - **Redis** - Session management, rate limiting
-- **nsecbunker** (or NIP-07 extension) - Nostr key signing
+- **A signer in the browser** - the Cloistr signer, a remote signer or an extension
 
 ### Optional
 

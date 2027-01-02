@@ -15,17 +15,17 @@ See [RFC-002: Nostr Identity Layer](002-nostr-email-integration.md) for the full
 **Location:** `/cmd/email/main.go`, `/internal/`
 
 **Responsibilities:**
-- NIP-46/NIP-07 authentication
+- Sign-in by a challenge the browser signs
 - Nostr signature on outbound emails
-- NIP-44 email encryption/decryption
+- Storing and delivering mail the browser encrypted (NIP-44); it cannot read it
 - NIP-05 key discovery
 - SMTP send/receive
 - Prometheus metrics
 
 **Key Modules:**
-- `auth/` - NIP-46/NIP-07 authentication, session management
+- `auth/` - Sessions and sign-in; holds no signer and no key
 - `email/` - Email service layer (coordinates all operations)
-- `encryption/` - NIP-44 encryption, NIP-05 resolver
+- `encryption/` - Encryption modes, file envelopes, NIP-05 resolver
 - `identity/` - Unified address system (npub ↔ email mapping)
 - `transport/` - SMTP transport (planned: direct go-smtp, see RFC-001)
 - `metrics/` - Prometheus instrumentation
@@ -48,7 +48,7 @@ The transport layer is abstracted to support:
 **Location:** `/ui/`
 
 **Responsibilities:**
-- User authentication via NIP-46
+- Sign-in, and all encryption and decryption, with the person's signer
 - Email composition and viewing
 - Contact management
 - Settings/preferences
@@ -75,7 +75,7 @@ The transport layer is abstracted to support:
 
 **Responsibilities:**
 - Session storage and TTL management
-- NIP-46 challenge storage
+- Sign-in challenge storage
 - NIP-05 lookup caching
 
 ## Data Flow
@@ -85,11 +85,11 @@ The transport layer is abstracted to support:
 ```
 1. Frontend requests login
    ↓
-2. Backend creates NIP-46 challenge
+2. Backend creates a challenge
    ↓
-3. Frontend sends challenge to nsecbunker
+3. Frontend gives it to the person's signer
    ↓
-4. User approves at nsecbunker
+4. The signer signs it
    ↓
 5. Frontend receives signed event
    ↓
@@ -113,9 +113,9 @@ The transport layer is abstracted to support:
    ↓
 3. Backend looks up recipient's Nostr pubkey
    ↓
-4. Frontend sends encrypted or plaintext to backend
+4. Frontend encrypts for every recipient, if encryption was chosen
    ↓
-5. Backend optionally encrypts with NIP-44
+5. Backend receives ciphertext, or the plain text of an unencrypted message
    ↓
 6. Backend adds custom headers (X-Nostr-Encrypted, etc.)
    ↓
@@ -141,27 +141,22 @@ The transport layer is abstracted to support:
    ↓
 6. Frontend requests email from backend
    ↓
-7. If encrypted, backend requests decryption via NIP-46
+7. Backend returns the message, encrypted ones as ciphertext
    ↓
-8. nsecbunker decrypts with user's secret key
-   ↓
-9. Backend returns plaintext to frontend
-   ↓
-10. Frontend displays email
+8. Frontend decrypts with the person's signer and displays it
 ```
 
 ## Security Architecture
 
 ### Key Custody
 
-- **User's private key** - Stored in nsecbunker (user-controlled)
+- **User's private key** - With the person's signer; Mail never has it nor a connection to the signer
 - **Session tokens** - Stored in Redis with TTL
-- **Email bodies** - Encrypted in database, decrypted on request
+- **Email bodies** - Encrypted messages are stored as ciphertext; others as they arrived
 
 ### Authentication
 
 - No passwords stored
-- NIP-46 signing required for all operations
 - Session tokens are opaque, randomly generated UUIDs
 - Sessions expire after 24 hours
 
@@ -169,7 +164,7 @@ The transport layer is abstracted to support:
 
 - Email bodies encrypted with NIP-44 (ChaCha20-Poly1305)
 - Recipient's public key used for encryption
-- Only recipient can decrypt (has private key in nsecbunker)
+- Only the sender and the recipients can decrypt, in their browsers
 
 ### Metadata
 
@@ -205,7 +200,7 @@ Using Atlas/Kubernetes (see `~/Atlas/roles/kube/cloistr-email/`):
 ### Phase 1: Foundation (Current)
 
 - [x] NIP-46/NIP-07 authentication
-- [x] NIP-44 email encryption
+- [x] NIP-44 email encryption, in the browser only
 - [x] NIP-05 key discovery
 - [x] Prometheus metrics
 - [x] Kubernetes deployment (Atlas)

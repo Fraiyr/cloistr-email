@@ -1,6 +1,6 @@
 # RFC-004: Client-Side Crypto & Dumb Auth (Remove the Server-Side Signer)
 
-**Status:** Accepted
+**Status:** Implemented. Server-side encryption was taken out on 2027-01-02.
 **Author:** coldforge
 **Date:** 2026-06-30
 **Supersedes:** the server-side NIP-46 ("ModeServerSide") path from RFC-002/RFC-003

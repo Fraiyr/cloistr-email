@@ -90,8 +90,8 @@ func TestEncryptionPreferenceRejectsServerMode(t *testing.T) {
 	}
 }
 
-// Whoever had chosen it before still reads "server": the page then tells them
-// once and lets them choose again.
+// A choice stored before that still reads "server", never "none": the page then
+// starts encrypted in the browser.
 func TestEncryptionPreferenceServerCapabilitiesRead(t *testing.T) {
 	dbURL := testdb.Fresh(t)
 	db, err := storage.NewPostgres(dbURL, zap.NewNop())
