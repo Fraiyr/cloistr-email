@@ -38,7 +38,7 @@ func TestOutboundUploadFailureDoesNotLogFilename(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	svc := NewService(nil, nil, nil, nil, zap.New(core)).WithBlossom([]blossom.Server{{URL: "http://127.0.0.1:1"}}, 1)
 	// No sealer: the unencrypted-mode attachment is refused, which is logged.
-	svc.uploadAttachments(context.Background(), "pk", encryption.ModeNone, "email-1", []AttachmentInput{{Filename: secretFilename, Data: []byte("abc")}})
+	svc.storeSentFile(context.Background(), "pk", encryption.ModeNone, AttachmentInput{Filename: secretFilename, Data: []byte("abc")})
 	got := flattenLogs(logs)
 	if got == "" {
 		t.Fatal("expected a log line for the skipped attachment")

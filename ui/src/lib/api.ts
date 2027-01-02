@@ -288,6 +288,8 @@ export interface SendEmailResponse {
     unknown?: boolean
     error?: string
   }[]
+  /** Files that were sent but are missing from the sender's copy in Sent. */
+  files_not_kept?: number
   error?: string
 }
 

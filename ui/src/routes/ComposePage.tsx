@@ -545,7 +545,10 @@ export default function ComposePage() {
       }
       const missed = (result.recipient_results ?? []).filter((r) => !r.success)
       // Not a failed send: whoever got it, or may have, must not get it twice.
-      navigate('/inbox', missed.length > 0 ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown })) } } : undefined)
+      const filesNotKept = result.files_not_kept ?? 0
+      navigate('/inbox', missed.length > 0 || filesNotKept > 0
+        ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown })), filesNotKept } }
+        : undefined)
     },
   })
   // The button says "Sending..." at once; a slow send says that it is alive.
