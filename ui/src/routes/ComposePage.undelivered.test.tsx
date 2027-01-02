@@ -102,6 +102,19 @@ describe('a message that did not arrive', () => {
     expect(notice).not.toContain('did not reach')
   })
 
+  it('with no copy in Sent: says so, and does not point there', async () => {
+    send.mockResolvedValue({ data: { status: 'sent', sent_copy_missing: true, recipient_results: [
+      { email: 'bob@a.test', success: true, encrypted: false },
+      { email: 'eve@b.test', success: false, encrypted: false, error: 'no such address' },
+    ] } })
+    await write()
+    await screen.findByText('the inbox')
+    const notice = screen.getByRole('alert').textContent
+    expect(notice).toContain('could not be saved in Sent')
+    expect(notice).toContain('eve@b.test')
+    expect(notice).not.toContain('It is in Sent')
+  })
+
   it('for everybody it did: nothing extra is said', async () => {
     send.mockResolvedValue({ data: { status: 'sent', recipient_results: [{ email: 'bob@a.test', success: true, encrypted: false }] } })
     await write()

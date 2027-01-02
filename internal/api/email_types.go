@@ -129,6 +129,9 @@ type SendEmailResponseV2 struct {
 	// with the sender's copy in Sent.
 	FilesNotKept int `json:"files_not_kept,omitempty"`
 
+	// SentCopyMissing: the message was sent but could not be saved in Sent.
+	SentCopyMissing bool `json:"sent_copy_missing,omitempty"`
+
 	// Error message if status is "error"
 	Error string `json:"error,omitempty"`
 }

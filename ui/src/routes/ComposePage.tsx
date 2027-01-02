@@ -546,8 +546,9 @@ export default function ComposePage() {
       const missed = (result.recipient_results ?? []).filter((r) => !r.success)
       // Not a failed send: whoever got it, or may have, must not get it twice.
       const filesNotKept = result.files_not_kept ?? 0
-      navigate('/inbox', missed.length > 0 || filesNotKept > 0
-        ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown, waiting: r.waiting })), filesNotKept } }
+      const copyMissing = result.sent_copy_missing ?? false
+      navigate('/inbox', missed.length > 0 || filesNotKept > 0 || copyMissing
+        ? { state: { undelivered: missed.map((r) => ({ email: r.email, why: r.error, unknown: r.unknown, waiting: r.waiting })), filesNotKept, copyMissing } }
         : undefined)
     },
   })

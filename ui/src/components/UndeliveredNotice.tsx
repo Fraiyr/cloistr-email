@@ -25,9 +25,9 @@ function People({ of }: { of: Undelivered[] }) {
 export default function UndeliveredNotice() {
   const location = useLocation()
   const navigate = useNavigate()
-  const { undelivered: missed = [], filesNotKept = 0 } =
-    (location.state as { undelivered?: Undelivered[]; filesNotKept?: number } | null) ?? {}
-  if (!missed.length && !filesNotKept) return null
+  const { undelivered: missed = [], filesNotKept = 0, copyMissing = false } =
+    (location.state as { undelivered?: Undelivered[]; filesNotKept?: number; copyMissing?: boolean } | null) ?? {}
+  if (!missed.length && !filesNotKept && !copyMissing) return null
   const unknown = missed.filter((m) => m.unknown)
   const waiting = missed.filter((m) => m.waiting)
   const refused = missed.filter((m) => !m.unknown && !m.waiting)
@@ -39,7 +39,7 @@ export default function UndeliveredNotice() {
         <>
           <p className="font-medium">Your message did not reach everyone:</p>
           <People of={refused} />
-          <p className="mt-1">It is in Sent. To try them again, open it there and forward it to them only.</p>
+          {!copyMissing && <p className="mt-1">It is in Sent. To try them again, open it there and forward it to them only.</p>}
         </>
       )}
       {unknown.length > 0 && (
@@ -54,6 +54,12 @@ export default function UndeliveredNotice() {
           <People of={waiting} />
           <p className="mt-1">We keep trying for two days. You do not need to send it again; if it does not work, you get a message in your inbox.</p>
         </>
+      )}
+      {copyMissing && (
+        <p className={missed.length > 0 ? 'mt-3' : ''}>
+          {missed.length > 0 ? 'The message' : 'Your message was sent, but it'} could not be saved in Sent. Do not send it again to
+          anyone who has it.
+        </p>
       )}
       {filesNotKept > 0 && (
         <p className={missed.length > 0 ? 'mt-3' : ''}>

@@ -246,10 +246,11 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 
 	// Build response
 	resp := SendEmailResponseV2{
-		Status:         "sent",
-		MessageID:      result.MessageID,
-		EncryptionMode: req.EncryptionMode,
-		FilesNotKept:   result.FilesNotKept,
+		Status:          "sent",
+		MessageID:       result.MessageID,
+		EncryptionMode:  req.EncryptionMode,
+		FilesNotKept:    result.FilesNotKept,
+		SentCopyMissing: result.SentCopyMissing,
 	}
 
 	if !result.Success {

@@ -113,4 +113,13 @@ func TestSentFileThatCannotBeStoredIsSaid(t *testing.T) {
 	if a := onlyFile(res.EmailID); a.Filename != "late.pdf" || stored(a) {
 		t.Errorf("Sent shows %q, stored %v", a.Filename, stored(a))
 	}
+
+	// The database refuses the whole copy: the message is out, and that is said.
+	if _, err := f.db.DB().ExecContext(ctx, `ALTER TABLE emails ADD CONSTRAINT no_sent CHECK (subject <> 'refused')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err = svc.Send(ctx, &SendRequest{SenderNpub: pub, To: []string{"walter@friend.example"}, Subject: "refused", Body: "b", EncryptionMode: encryption.ModeNone})
+	if err != nil || !res.Success || !res.SentCopyMissing {
+		t.Errorf("send without a copy: err %v, result %+v; want success and SentCopyMissing", err, res)
+	}
 }

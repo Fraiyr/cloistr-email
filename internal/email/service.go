@@ -86,6 +86,9 @@ type SendResult struct {
 	// sender's copy in Sent.
 	FilesNotKept int
 
+	// SentCopyMissing: the message went out but is not in Sent.
+	SentCopyMissing bool
+
 	Error string
 }
 
@@ -497,7 +500,8 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 		}
 
 		if err := s.db.CreateEmail(ctx, email); err != nil {
-			s.logger.Warn("Failed to store sent email in database",
+			result.SentCopyMissing = true
+			s.logger.Error("Failed to store sent email in database",
 				zap.Error(err),
 				zap.String("message_id", deliveryResult.MessageID))
 			// Don't fail the send - email was delivered
