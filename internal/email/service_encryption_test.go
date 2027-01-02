@@ -48,7 +48,7 @@ func newServiceWithSigner(signer *fakeSigner) *Service {
 	if signer != nil {
 		encSvc = encryption.NewEncryptionService(fakeSignerStore{signer: signer}, zap.NewNop())
 	}
-	return NewService(nil, nil, encSvc, nil, zap.NewNop())
+	return NewService(nil, nil, nil, zap.NewNop())
 }
 
 func TestStoredMode(t *testing.T) {

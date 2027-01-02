@@ -96,11 +96,8 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 	var encMode encryption.EncryptionMode
 	switch req.EncryptionMode {
 	case EncryptionModeServer:
-		encMode = encryption.ModeServerSide
-		if req.Body == "" {
-			errors.BadRequest("VALIDATION_FAILED", "body is required for server-side encryption").WriteResponse(w)
-			return
-		}
+		errors.BadRequest("SERVER_ENCRYPTION_REMOVED", serverModeRemoved).WriteResponse(w)
+		return
 	case EncryptionModeClient:
 		encMode = encryption.ModeClientSide
 		if req.PreEncryptedBody == "" {
@@ -114,7 +111,7 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		errors.BadRequest("INVALID_INPUT", "invalid encryption_mode: must be 'none', 'server', or 'client'").WriteResponse(w)
+		errors.BadRequest("INVALID_INPUT", "invalid encryption_mode: must be 'none' or 'client'").WriteResponse(w)
 		return
 	}
 
@@ -215,17 +212,6 @@ func (h *EmailHandler) SendEmailV2(w http.ResponseWriter, r *http.Request) {
 			errors.BadRequest("RECIPIENT_KEY_MISMATCH", err.Error()).WriteResponse(w)
 		case stderrors.Is(err, email.ErrClientRecipientNotEncrypted):
 			errors.BadRequest("RECIPIENT_NOT_ENCRYPTED", err.Error()).WriteResponse(w)
-		case stderrors.Is(err, email.ErrServerModeOneRecipient):
-			errors.BadRequest("SERVER_ENCRYPTION_ONE_RECIPIENT", err.Error()).WriteResponse(w)
-		case stderrors.Is(err, email.ErrServerModeAttachments):
-			errors.BadRequest("SERVER_ENCRYPTION_NO_ATTACHMENTS", err.Error()).WriteResponse(w)
-		case stderrors.Is(err, email.ErrServerRecipientNoKey):
-			errors.BadRequest("RECIPIENT_NOT_ENCRYPTED", err.Error()).WriteResponse(w)
-		// Encrypting failed (for example the signer connection is down) and
-		// nothing was sent: say so, never a generic 500 the user may retry
-		// believing it went out.
-		case stderrors.Is(err, transport.ErrServerEncryption):
-			errors.New("SERVER_ENCRYPTION_FAILED", "encryption failed, so the message was NOT sent; reconnect your signer or send without encryption", http.StatusUnprocessableEntity).WriteResponse(w)
 		case stderrors.As(err, &undelivered):
 			errors.New("DELIVERY_FAILED", undeliveredText(undelivered), http.StatusUnprocessableEntity).WriteResponse(w)
 		case stderrors.Is(err, email.ErrInvalidUploadAuth):
@@ -1432,3 +1418,6 @@ func (h *EmailHandler) DeleteThreadV2(w http.ResponseWriter, r *http.Request) {
 
 	h.respondJSON(w, http.StatusOK, map[string]any{"status": "deleted", "remaining": left})
 }
+
+// serverModeRemoved answers a page from before the change, or another client.
+const serverModeRemoved = "Our server no longer encrypts for you, so nothing was sent. Choose encryption in your browser, or send without encryption."

@@ -22,7 +22,7 @@ func TestMailServerInsideOurNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	send := func(local []string, name, mx string) error {
-		tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second, LocalDomains: local, LocalName: name}, nil, zap.NewNop())
+		tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second, LocalDomains: local, LocalName: name}, zap.NewNop())
 		if err != nil {
 			t.Fatal(err)
 		}

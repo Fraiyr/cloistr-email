@@ -64,7 +64,7 @@ func newQueueBench(t *testing.T) *queueBench {
 		b.tellErr = nil
 		return err
 	})
-	if b.tr, err = NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, nil, zap.NewNop()); err != nil {
+	if b.tr, err = NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, zap.NewNop()); err != nil {
 		t.Fatal(err)
 	}
 	b.tr.resolveMX = func(_ context.Context, domain string) ([]string, error) {

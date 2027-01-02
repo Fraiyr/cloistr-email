@@ -36,7 +36,7 @@ func flattenLogs(logs *observer.ObservedLogs) string {
 
 func TestOutboundUploadFailureDoesNotLogFilename(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
-	svc := NewService(nil, nil, nil, nil, zap.New(core)).WithBlossom([]blossom.Server{{URL: "http://127.0.0.1:1"}}, 1)
+	svc := NewService(nil, nil, nil, zap.New(core)).WithBlossom([]blossom.Server{{URL: "http://127.0.0.1:1"}}, 1)
 	// No sealer: the unencrypted-mode attachment is refused, which is logged.
 	svc.storeSentFile(context.Background(), "pk", encryption.ModeNone, AttachmentInput{Filename: secretFilename, Data: []byte("abc")})
 	got := flattenLogs(logs)

@@ -21,14 +21,14 @@ import (
 // told at once, in Sent, and in the inbox when Mail gives up.
 func TestAMessageThatHasToWait(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser)
-	smtp, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "127.0.0.1", Port: relayRefusing(t)}, nil, zap.NewNop())
+	smtp, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "127.0.0.1", Port: relayRefusing(t)}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
 	mgr := transport.NewManager(zap.NewNop())
 	mgr.RegisterTransport(smtp)
 	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: trashUser, LocalPart: "me", Email: "me@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
-	svc := email.NewService(ids, mgr, nil, db, zap.NewNop())
+	svc := email.NewService(ids, mgr, db, zap.NewNop())
 	h := NewEmailHandler(svc, zap.NewNop())
 	call := func(f http.HandlerFunc, method, body, id string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/v2/email/x", strings.NewReader(body))

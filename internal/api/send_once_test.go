@@ -99,7 +99,7 @@ func TestAMessageIsSentOnce(t *testing.T) {
 	mgr.RegisterTransport(tr)
 	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: trashUser, LocalPart: "me", Email: "me@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
 	ledger := &memLedger{m: map[string]string{}, began: map[string]time.Time{}}
-	h := NewEmailHandler(email.NewService(ids, mgr, nil, db, zap.NewNop()), zap.NewNop()).WithSendLedger(ledger)
+	h := NewEmailHandler(email.NewService(ids, mgr, db, zap.NewNop()), zap.NewNop()).WithSendLedger(ledger)
 
 	call := func(ctx context.Context, sendID string) *httptest.ResponseRecorder {
 		body := `{"to":["bob@example.org"],"subject":"s","body":"b","encryption_mode":"none","send_id":"` + sendID + `"}`

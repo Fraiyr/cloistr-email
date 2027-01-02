@@ -28,7 +28,7 @@ func genDKIMSigner(t *testing.T, domain string) *DKIMSigner {
 }
 
 func TestDKIMSignerForSelectsByFromDomain(t *testing.T) {
-	tr, err := NewSMTPTransport(&SMTPConfig{Host: "localhost", Port: 25}, nil, zap.NewNop())
+	tr, err := NewSMTPTransport(&SMTPConfig{Host: "localhost", Port: 25}, zap.NewNop())
 	if err != nil {
 		t.Fatalf("transport: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestDKIMSignerForLegacySingleSigner(t *testing.T) {
 	// With no provider, the single configured signer is used for any domain
 	// (preserves pre-multi-domain behavior).
 	legacy := genDKIMSigner(t, "coldforge.xyz")
-	tr, err := NewSMTPTransport(&SMTPConfig{Host: "localhost", Port: 25}, nil, zap.NewNop())
+	tr, err := NewSMTPTransport(&SMTPConfig{Host: "localhost", Port: 25}, zap.NewNop())
 	if err != nil {
 		t.Fatalf("transport: %v", err)
 	}

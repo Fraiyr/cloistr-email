@@ -63,14 +63,14 @@ func relayRefusing(t *testing.T) (port int) {
 // From a real send to what the abuse watch and the bounce handler see.
 func TestSendsAreCountedWithoutSayingToWhom(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser)
-	smtp, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "127.0.0.1", Port: relayRefusing(t)}, nil, zap.NewNop())
+	smtp, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "127.0.0.1", Port: relayRefusing(t)}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
 	mgr := transport.NewManager(zap.NewNop())
 	mgr.RegisterTransport(smtp)
 	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: trashUser, LocalPart: "me", Email: "me@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
-	h := NewEmailHandler(email.NewService(ids, mgr, nil, db, zap.NewNop()).WithSendLog(db), zap.NewNop())
+	h := NewEmailHandler(email.NewService(ids, mgr, db, zap.NewNop()).WithSendLog(db), zap.NewNop())
 	send := func(to string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v2/email/send", strings.NewReader(`{"to":[`+to+`],"subject":"secret subject","body":"b","encryption_mode":"none"}`))
 		w := httptest.NewRecorder()

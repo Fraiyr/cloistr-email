@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
-	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/signing"
 	"go.uber.org/zap"
@@ -60,11 +59,10 @@ type SMTPConfig struct {
 
 // SMTPTransport implements Transport for SMTP delivery
 type SMTPTransport struct {
-	config     *SMTPConfig
-	encryptor  *encryption.EmailEncryptor
+	config       *SMTPConfig
 	logger       *zap.Logger
-	dkimSigner   *DKIMSigner   // legacy single-domain signer (from config.DKIM)
-	dkimProvider DKIMProvider  // per-domain signer lookup (multi-domain / BYO)
+	dkimSigner   *DKIMSigner  // legacy single-domain signer (from config.DKIM)
+	dkimProvider DKIMProvider // per-domain signer lookup (multi-domain / BYO)
 	mxResolver   *MXResolver
 
 	// Replaced in tests.
@@ -112,7 +110,7 @@ func (t *SMTPTransport) dkimSignerFor(fromAddress string) *DKIMSigner {
 }
 
 // NewSMTPTransport creates a new SMTP transport
-func NewSMTPTransport(config *SMTPConfig, encryptor *encryption.EmailEncryptor, logger *zap.Logger) (*SMTPTransport, error) {
+func NewSMTPTransport(config *SMTPConfig, logger *zap.Logger) (*SMTPTransport, error) {
 	if config.Timeout == 0 {
 		config.Timeout = 30 * time.Second
 	}
@@ -125,7 +123,6 @@ func NewSMTPTransport(config *SMTPConfig, encryptor *encryption.EmailEncryptor, 
 
 	t := &SMTPTransport{
 		config:     config,
-		encryptor:  encryptor,
 		logger:     logger,
 		mxResolver: NewMXResolver(),
 	}
@@ -172,7 +169,7 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 	}
 
 	// Build the raw email message
-	rawEmail, serverEncryptedTo, err := t.buildRawEmailReport(ctx, msg)
+	rawEmail, err := t.buildRawEmail(ctx, msg)
 	if err != nil {
 		result.Error = err
 		return result, err
@@ -225,7 +222,7 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 			result.Recipients = append(result.Recipients, RecipientResult{Address: addr, Error: err, Unknown: errors.Is(err, ErrNotKnown)})
 			continue
 		}
-		encrypted := deliveredEncrypted(msg, serverEncryptedTo, addr)
+		encrypted := deliveredEncrypted(msg, addr)
 		result.Recipients = append(result.Recipients, RecipientResult{
 			Address:   addr,
 			Success:   true,
@@ -246,20 +243,11 @@ func (t *SMTPTransport) Send(ctx context.Context, msg *Message) (*DeliveryResult
 	return result, nil
 }
 
-// ErrServerEncryption means a server-side (NIP-46) encrypted send could not be
-// encrypted and was not sent. It never falls back to plaintext.
-var ErrServerEncryption = errors.New("server-side encryption failed; the message was not sent")
-
 // deliveredEncrypted reports whether addr received a body it can decrypt. All
 // recipients share one message, so being encrypted "for the message" is not
-// enough: a pre-encrypted body counts only for the recipients its key is
-// wrapped to, and a server-encrypted body only for the one recipient it was
-// encrypted to.
-func deliveredEncrypted(msg *Message, serverEncryptedTo, addr string) bool {
-	if msg.IsPreEncrypted {
-		return msg.EncryptedRecipients[addr]
-	}
-	return serverEncryptedTo != "" && addr == serverEncryptedTo
+// enough: it counts only for the recipients its key is wrapped to.
+func deliveredEncrypted(msg *Message, addr string) bool {
+	return msg.IsPreEncrypted && msg.EncryptedRecipients[addr]
 }
 
 // BuildRawEmail returns the RFC 5322 message Send would deliver for msg,
@@ -270,19 +258,12 @@ func (t *SMTPTransport) BuildRawEmail(ctx context.Context, msg *Message) ([]byte
 
 // buildRawEmail constructs the RFC 5322 formatted email
 func (t *SMTPTransport) buildRawEmail(ctx context.Context, msg *Message) ([]byte, error) {
-	raw, _, err := t.buildRawEmailReport(ctx, msg)
-	return raw, err
-}
-
-// buildRawEmailReport is buildRawEmail plus the address the server encrypted
-// the body to, if it did (server-side mode encrypts for one recipient only).
-func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) ([]byte, string, error) {
 	// A blank From produces "From: \r\n", which receiving MTAs treat as a
 	// MISSING header — Gmail answers 550 5.7.1 "'From' header is missing" and
 	// every MX refuses the message. Fail here, where the cause is obvious,
 	// rather than emitting mail that cannot be delivered anywhere.
 	if strings.TrimSpace(msg.FromAddress) == "" {
-		return nil, "", fmt.Errorf("cannot build message: FromAddress is empty")
+		return nil, fmt.Errorf("cannot build message: FromAddress is empty")
 	}
 	// Every value below lands in a header line. A CR or LF in one would start
 	// a header of the caller's choosing (a second From, which DKIM then signs
@@ -366,41 +347,8 @@ func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) (
 	// Determine body content and encryption
 	body := msg.Body
 	isEncrypted := msg.IsPreEncrypted
-	serverEncryptedTo := ""
 
-	// Handle server-side encryption if requested and not pre-encrypted
-	if msg.EncryptionRequested && !msg.IsPreEncrypted {
-		// Server-side mode encrypts the one body for one recipient's key. It
-		// never falls back to plaintext: the user asked for encryption, so a
-		// missing key or a failed encrypt stops the send (Email service checks
-		// the recipient rules first; this is the backstop).
-		if t.encryptor == nil {
-			return nil, "", fmt.Errorf("%w: no encryptor configured", ErrServerEncryption)
-		}
-		if len(msg.ToAddresses) != 1 || len(msg.CCAddresses) != 0 || len(msg.BCCAddresses) != 0 {
-			return nil, "", fmt.Errorf("%w: server-side encryption supports exactly one recipient", ErrServerEncryption)
-		}
-		if len(msg.Attachments) != 0 {
-			return nil, "", fmt.Errorf("%w: attachments would be sent unencrypted", ErrServerEncryption)
-		}
-		addr := msg.ToAddresses[0]
-		pubkey := msg.RecipientPubkeys[addr]
-		if pubkey == "" {
-			return nil, "", fmt.Errorf("%w: no Nostr key for %s", ErrServerEncryption, addr)
-		}
-		encryptedBody, err := t.encryptor.EncryptEmailBody(ctx, msg.SenderPubkey, pubkey, msg.Body)
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: %w", ErrServerEncryption, logsafe.Opaque(err))
-		}
-		body = encryptedBody
-		isEncrypted = true
-		serverEncryptedTo = addr
-
-		fmt.Fprintf(&sb, "%s: true\r\n", encryption.HeaderNostrEncrypted)
-		fmt.Fprintf(&sb, "%s: %s\r\n", encryption.HeaderNostrSender, msg.SenderPubkey)
-		fmt.Fprintf(&sb, "%s: %s\r\n", encryption.HeaderNostrRecipient, pubkey)
-		fmt.Fprintf(&sb, "%s: %s\r\n", encryption.HeaderNostrAlgorithm, encryption.AlgorithmNIP44)
-	} else if msg.IsPreEncrypted {
+	if msg.IsPreEncrypted {
 		// Pre-encrypted (NIP-07 client-side encryption)
 		fmt.Fprintf(&sb, "%s: true\r\n", encryption.HeaderNostrEncrypted)
 		if msg.SenderPubkey != "" {
@@ -447,7 +395,7 @@ func (t *SMTPTransport) buildRawEmailReport(ctx context.Context, msg *Message) (
 		fmt.Fprintf(&sb, "--%s--\r\n", boundary)
 	}
 
-	return []byte(sb.String()), serverEncryptedTo, nil
+	return []byte(sb.String()), nil
 }
 
 // writeBodyContent writes a self-contained MIME entity (Content-Type + encoding

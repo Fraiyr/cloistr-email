@@ -40,7 +40,7 @@ func TestE2EOpeningMailSavesRead(t *testing.T) {
 		nopResolver{},
 		logger,
 	)
-	svc := NewService(idSvc, nil, nil, db, logger)
+	svc := NewService(idSvc, nil, db, logger)
 
 	mk := func(subject string) *storage.Email {
 		e := &storage.Email{

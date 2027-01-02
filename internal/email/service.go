@@ -4,7 +4,6 @@ package email
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/logsafe"
@@ -104,11 +103,10 @@ type RecipientSendResult struct {
 
 // Service coordinates email operations
 type Service struct {
-	identitySvc   *identity.Service
-	transportMgr  *transport.Manager
-	encryptionSvc *encryption.EncryptionService
-	db            *storage.PostgreSQL
-	logger        *zap.Logger
+	identitySvc  *identity.Service
+	transportMgr *transport.Manager
+	db           *storage.PostgreSQL
+	logger       *zap.Logger
 
 	// Blossom storage (optional; attachments are offloaded here when set)
 	blossomServers    []blossom.Server
@@ -236,23 +234,21 @@ var ErrNotInTrash = errors.New("message is not in Trash")
 
 // blossomEnabled reports whether attachment offload is configured.
 func (s *Service) blossomEnabled() bool {
-	return len(s.blossomServers) > 0 && s.encryptionSvc != nil
+	return len(s.blossomServers) > 0
 }
 
 // NewService creates a new email service
 func NewService(
 	identitySvc *identity.Service,
 	transportMgr *transport.Manager,
-	encryptionSvc *encryption.EncryptionService,
 	db *storage.PostgreSQL,
 	logger *zap.Logger,
 ) *Service {
 	return &Service{
-		identitySvc:   identitySvc,
-		transportMgr:  transportMgr,
-		encryptionSvc: encryptionSvc,
-		db:            db,
-		logger:        logger,
+		identitySvc:  identitySvc,
+		transportMgr: transportMgr,
+		db:           db,
+		logger:       logger,
 	}
 }
 
@@ -260,6 +256,13 @@ func NewService(
 func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, error) {
 	sendStart := time.Now()
 	result := &SendResult{}
+
+	// A mode this server does not know must never go out as ordinary mail.
+	switch req.EncryptionMode {
+	case encryption.ModeNone, encryption.ModeClientSide, "":
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrUnknownEncryptionMode, req.EncryptionMode)
+	}
 
 	// 1. Resolve and authorize the send-from address. An explicit From must be
 	// an address this pubkey owns (any active alias); empty falls back to
@@ -349,14 +352,6 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 		}
 	}
 
-	// Server-side mode never falls back to plaintext: refuse what its one
-	// encrypted body cannot cover before anything is sent.
-	if req.EncryptionMode == encryption.ModeServerSide {
-		if err := checkServerModeSendable(req, recipientPubkeys); err != nil {
-			return nil, err
-		}
-	}
-
 	// 3. Determine body content based on encryption mode
 	body := req.Body
 	isPreEncrypted := false
@@ -370,10 +365,6 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 		body = req.PreEncryptedBody
 		isPreEncrypted = true
 		s.logger.Debug("Using pre-encrypted body (NIP-07)")
-
-	case encryption.ModeServerSide:
-		// NIP-46: we'll encrypt via transport layer
-		s.logger.Debug("Server-side encryption requested (NIP-46)")
 
 	case encryption.ModeNone:
 		// No encryption
@@ -393,7 +384,6 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 		HTMLBody:            req.HTMLBody,
 		IsPreEncrypted:      isPreEncrypted,
 		EncryptedRecipients: clientEncryptedFor,
-		EncryptionRequested: req.EncryptionMode == encryption.ModeServerSide,
 		InReplyTo:           req.InReplyTo,
 		References:          req.References,
 		PreferredTransport:  req.PreferredTransport,
@@ -521,9 +511,8 @@ func (s *Service) Send(ctx context.Context, req *SendRequest) (*SendResult, erro
 	}
 
 	// Record metrics
-	encrypted := isPreEncrypted || req.EncryptionMode == encryption.ModeServerSide
 	encryptedStr := "false"
-	if encrypted {
+	if isPreEncrypted {
 		encryptedStr = "true"
 	}
 	statusStr := "failure"
@@ -743,39 +732,9 @@ func (s *Service) fillBodyFields(
 	case encryption.ModeNone:
 		body = email.Body
 
-	case encryption.ModeClientSide:
+	case encryption.ModeClientSide, encryption.ModeServerSide:
 		requiresClientDecryption = true
 		encryptedBody = email.Body
-
-	case encryption.ModeServerSide:
-		if s.encryptionSvc == nil {
-			requiresClientDecryption = true
-			encryptedBody = email.Body
-			return
-		}
-		decryptResult, err := s.encryptionSvc.DecryptForRecipient(ctx, &encryption.DecryptionRequest{
-			Ciphertext:      email.Body,
-			RecipientPubkey: userNpub,
-			SenderPubkey:    senderPubkey,
-			Mode:            encryption.ModeServerSide,
-		})
-		if err != nil {
-			if errors.Is(err, encryption.ErrNoSignerConnection) {
-				s.logger.Debug("No bunker connection — returning ciphertext for client decryption",
-					zap.String("email_ref", emailRef))
-			} else {
-				s.logger.Warn("Server-side decryption failed",
-					zap.String("email_ref", emailRef),
-					zap.Error(err))
-			}
-			requiresClientDecryption = true
-			encryptedBody = email.Body
-		} else if decryptResult.RequiresClientDecryption {
-			requiresClientDecryption = true
-			encryptedBody = decryptResult.Ciphertext
-		} else {
-			body = decryptResult.Plaintext
-		}
 	}
 	return
 }
@@ -1360,10 +1319,7 @@ func (s *Service) GetAttachment(ctx context.Context, userNpub, emailID, attachme
 		return nil, fmt.Errorf("attachment has no Blossom reference")
 	}
 
-	authSigner := blossom.NewEventAuthSigner(userNpub, func(ctx context.Context, ev *nostr.Event) error {
-		return s.encryptionSvc.SignEventForUser(ctx, userNpub, ev)
-	})
-	client := blossom.NewClient(authSigner, s.logger)
+	client := blossom.NewClient(nil, s.logger) // reading needs no signature
 	blob, err := client.Download(ctx, *att.BlossomSHA256, s.blossomServers)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch attachment from Blossom: %w", err)
@@ -1399,30 +1355,6 @@ func (s *Service) GetAttachment(ctx context.Context, userNpub, emailID, attachme
 	case encryption.ModeClientSide:
 		res.RequiresClientDecryption = true
 		res.Ciphertext = string(blob)
-	case encryption.ModeServerSide:
-		senderPubkey := ""
-		if email.SenderNpub != nil {
-			senderPubkey = *email.SenderNpub
-		}
-		dec, err := s.encryptionSvc.DecryptForRecipient(ctx, &encryption.DecryptionRequest{
-			Ciphertext:      string(blob),
-			RecipientPubkey: userNpub,
-			SenderPubkey:    senderPubkey,
-			Mode:            encryption.ModeServerSide,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to decrypt attachment: %w", err)
-		}
-		if dec.RequiresClientDecryption {
-			res.RequiresClientDecryption = true
-			res.Ciphertext = dec.Ciphertext
-			break
-		}
-		data, err := base64.StdEncoding.DecodeString(dec.Plaintext)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode attachment bytes: %w", err)
-		}
-		res.Data = data
 	default:
 		// Unencrypted-mode blobs are always sealed (above). One without a key
 		// was not stored by this code and is refused rather than served raw.
@@ -1476,10 +1408,7 @@ func (s *Service) storeSentFile(ctx context.Context, senderNpub string, mode enc
 		s.logger.Warn("Failed to prepare attachment for Blossom", append(fields, zap.Error(err))...)
 		return rec, false
 	}
-	serverAuth := blossom.NewEventAuthSigner(senderNpub, func(ctx context.Context, ev *nostr.Event) error {
-		return s.encryptionSvc.SignEventForUser(ctx, senderNpub, ev)
-	})
-	authSigner, ok := uploadAuthFor(mode, serverAuth, s.serviceAuth, att, blob)
+	authSigner, ok := uploadAuthFor(mode, s.serviceAuth, att, blob)
 	if !ok {
 		s.logger.Info("Client did not authorize storing this attachment; delivered by mail only", fields...)
 		return rec, false
@@ -1698,13 +1627,9 @@ func checkClientUploadAuth(senderPubkey string, atts []AttachmentInput, now time
 // uploadAuthFor picks who authorizes storing an attachment. Client-side mode
 // uses only the sender's own signed authorization (client-side signing: the
 // server never signs for that user); without one the attachment is not
-// stored. Other modes use the server-held signer as before.
-func uploadAuthFor(mode encryption.EncryptionMode, serverAuth, serviceAuth blossom.AuthSigner, att AttachmentInput, blob []byte) (blossom.AuthSigner, bool) {
-	switch mode {
-	case encryption.ModeServerSide:
-		return serverAuth, true
-	case encryption.ModeClientSide:
-	default:
+// stored.
+func uploadAuthFor(mode encryption.EncryptionMode, serviceAuth blossom.AuthSigner, att AttachmentInput, blob []byte) (blossom.AuthSigner, bool) {
+	if mode != encryption.ModeClientSide {
 		// Unencrypted mode: the blob is sealed by the server and stored under
 		// Mail's service key (the user's session is not needed or held).
 		return serviceAuth, serviceAuth != nil
@@ -1733,8 +1658,7 @@ func toTransportAttachments(atts []AttachmentInput) []transport.Attachment {
 
 // attachmentBlob returns the bytes to upload for an attachment given the
 // email's encryption mode, and the wrapped key when the server sealed them.
-// Client mode uploads the client's envelope as-is; server mode NIP-44
-// self-encrypts the base64-encoded bytes; unencrypted mode is sealed under the
+// Client mode uploads the client's envelope as-is; unencrypted mode is sealed under the
 // attachment KEK, and refused (ErrAttachmentNotSealable) without a sealer so a
 // readable file never reaches Blossom.
 func (s *Service) attachmentBlob(ctx context.Context, senderNpub string, mode encryption.EncryptionMode, att AttachmentInput, rowID string) ([]byte, string, error) {
@@ -1747,17 +1671,6 @@ func (s *Service) attachmentBlob(ctx context.Context, senderNpub string, mode en
 			return nil, "", fmt.Errorf("%w: %w", ErrClientAttachmentNotEncrypted, logsafe.Foreign(att.Filename))
 		}
 		return att.Data, "", nil
-	case encryption.ModeServerSide:
-		res, err := s.encryptionSvc.EncryptForRecipient(ctx, &encryption.EncryptionRequest{
-			Plaintext:       base64.StdEncoding.EncodeToString(att.Data),
-			SenderPubkey:    senderNpub,
-			RecipientPubkey: senderNpub, // self-encrypt the sender's stored copy
-			Mode:            encryption.ModeServerSide,
-		})
-		if err != nil {
-			return nil, "", err
-		}
-		return []byte(res.Ciphertext), "", nil
 	default:
 		if s.sealer == nil {
 			return nil, "", ErrAttachmentNotSealable
@@ -1791,23 +1704,6 @@ func (s *Service) bodyAtRest(ctx context.Context, req *SendRequest) (string, str
 		// Already ciphertext from the client (NIP-07).
 		return req.PreEncryptedBody, string(encryption.ModeClientSide)
 
-	case encryption.ModeServerSide:
-		if s.encryptionSvc == nil {
-			s.logger.Warn("No encryption service available; dropping sent-copy body to avoid storing plaintext")
-			return "", string(encryption.ModeServerSide)
-		}
-		res, err := s.encryptionSvc.EncryptForRecipient(ctx, &encryption.EncryptionRequest{
-			Plaintext:       req.Body,
-			SenderPubkey:    req.SenderNpub,
-			RecipientPubkey: req.SenderNpub, // self-encrypt the sender's stored copy
-			Mode:            encryption.ModeServerSide,
-		})
-		if err != nil {
-			s.logger.Warn("Failed to encrypt sent-copy body at rest; dropping body", zap.Error(err))
-			return "", string(encryption.ModeServerSide)
-		}
-		return res.Ciphertext, string(encryption.ModeServerSide)
-
 	default:
 		return req.Body, string(encryption.ModeNone)
 	}
@@ -1826,30 +1722,9 @@ func nonEmptyPtr(s string) *string {
 	return &s
 }
 
-// Server-side (NIP-46) mode encrypts ONE body to ONE recipient's key on the
-// server. It used to send whatever that could not cover in plaintext (no key,
-// attachments) or undecryptable (extra recipients) while the user believed the
-// message was encrypted. These refuse the send instead.
-var (
-	ErrServerModeOneRecipient = errors.New("server-side encryption can send to exactly one recipient; remove the others or send without encryption")
-	ErrServerRecipientNoKey   = errors.New("server-side encryption needs the recipient's Nostr key, and none was found; send without encryption instead")
-	ErrServerModeAttachments  = errors.New("server-side encryption cannot encrypt attachments; remove them or send without encryption")
-)
-
-// checkServerModeSendable refuses a server-side send that its single encrypted
-// body cannot fully cover. resolved maps recipient address to Nostr pubkey.
-func checkServerModeSendable(req *SendRequest, resolved map[string]string) error {
-	if len(req.To) != 1 || len(req.CC) != 0 || len(req.BCC) != 0 {
-		return ErrServerModeOneRecipient
-	}
-	if len(req.Attachments) != 0 {
-		return ErrServerModeAttachments
-	}
-	if resolved[req.To[0]] == "" {
-		return fmt.Errorf("%w (%s)", ErrServerRecipientNoKey, req.To[0])
-	}
-	return nil
-}
+// ErrUnknownEncryptionMode refuses a send whose protection this server cannot
+// give, such as the former "server" mode.
+var ErrUnknownEncryptionMode = errors.New("unknown encryption mode; the message was not sent")
 
 func derefStr(p *string) string {
 	if p == nil {

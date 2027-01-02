@@ -43,7 +43,7 @@ func (s *Service) keepForLater(ctx context.Context, sender string, msg *transpor
 			Raw:       sent.Raw,
 			QueueMetadata: transport.QueueMetadata{
 				SenderPubkey: sender,
-				Encrypted:    msg.IsPreEncrypted || msg.EncryptionRequested,
+				Encrypted:    msg.IsPreEncrypted,
 			},
 		})
 	}

@@ -18,7 +18,7 @@ import (
 // They used to answer 200 for a silent no-op, which looked like success.
 func TestThreadActionsOnAnotherMailboxAre404(t *testing.T) {
 	db := strangerTestDB(t)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	owner, other := strangerTestUser, strangerTestUser2

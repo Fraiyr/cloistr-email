@@ -87,7 +87,7 @@ func TestDeleteForeverTakesTheStoredFilesToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(nil, nil, nil, db, zap.NewNop()).WithAttachmentSealing(nil, auth)
+	svc := NewService(nil, nil, db, zap.NewNop()).WithAttachmentSealing(nil, auth)
 	svc.blossomServers = []blossom.Server{{URL: ts.URL}}
 
 	hash := func(c string) string { return strings.Repeat(c, 64) }

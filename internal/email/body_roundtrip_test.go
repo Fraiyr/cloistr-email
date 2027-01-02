@@ -15,7 +15,7 @@ import (
 // multipart/alternative parts were declared quoted-printable but written raw,
 // so '=' sequences were mangled and long lines exceeded RFC 5322's 998.
 func TestBodyRoundTrip_SenderToInbound(t *testing.T) {
-	tr, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "localhost", Port: 25}, nil, zap.NewNop())
+	tr, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "localhost", Port: 25}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}

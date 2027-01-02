@@ -16,7 +16,7 @@ import (
 
 func newTestTransport(t *testing.T) *SMTPTransport {
 	t.Helper()
-	tr, err := NewSMTPTransport(&SMTPConfig{Host: "localhost", Port: 25}, nil, zap.NewNop())
+	tr, err := NewSMTPTransport(&SMTPConfig{Host: "localhost", Port: 25}, zap.NewNop())
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}

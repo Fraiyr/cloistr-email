@@ -57,7 +57,7 @@ func openLongThread(t *testing.T, messages int, delay time.Duration) (took time.
 		id = *e.ThreadID
 	}
 	enc := encryption.NewEncryptionService(slowStore{slowSigner{&localNIP44Signer{pubkey: pk}, delay}}, zap.NewNop())
-	svc := NewService(nil, nil, enc, f.db, zap.NewNop())
+	svc := NewService(nil, nil, f.db, zap.NewNop())
 	start := time.Now()
 	got, err := svc.GetThreadMessages(context.Background(), pk, id, true)
 	took = time.Since(start)

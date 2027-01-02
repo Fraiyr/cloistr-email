@@ -29,13 +29,13 @@ const (
 // to the appropriate format (RFC 5322 for SMTP, Nostr event for relays).
 type Message struct {
 	// Identity fields (who)
-	FromAddress string // Traditional email: alice@cloistr.xyz
-	ToAddresses []string // Can have multiple recipients
-	CCAddresses []string
+	FromAddress  string   // Traditional email: alice@cloistr.xyz
+	ToAddresses  []string // Can have multiple recipients
+	CCAddresses  []string
 	BCCAddresses []string
 
 	// Nostr identity (for encryption/signing)
-	SenderPubkey    string // Hex pubkey of sender
+	SenderPubkey     string            // Hex pubkey of sender
 	RecipientPubkeys map[string]string // email -> hex pubkey mapping
 
 	// Content
@@ -53,15 +53,11 @@ type Message struct {
 	// caller for client-side mode; delivery reports Encrypted only for these.
 	EncryptedRecipients map[string]bool
 
-	// If EncryptionRequested is true and IsPreEncrypted is false,
-	// the transport layer should encrypt using the sender's signer
-	EncryptionRequested bool
-
 	// Metadata
-	MessageID   string // RFC 5322 Message-ID
-	InReplyTo   string // For threading
-	References  []string
-	Headers     map[string]string // Additional headers
+	MessageID  string // RFC 5322 Message-ID
+	InReplyTo  string // For threading
+	References []string
+	Headers    map[string]string // Additional headers
 
 	// Transport preference (can be overridden)
 	PreferredTransport TransportType
@@ -82,7 +78,7 @@ type Attachment struct {
 }
 
 // encrypted reports whether the sender chose encryption for this message.
-func (m *Message) encrypted() bool { return m.EncryptionRequested || m.IsPreEncrypted }
+func (m *Message) encrypted() bool { return m.IsPreEncrypted }
 
 // DeliveryResult contains the result of a send operation
 type DeliveryResult struct {
@@ -146,9 +142,9 @@ type IncomingMessage struct {
 	HTMLBody    string
 
 	// Encryption metadata (from X-Nostr-* headers)
-	IsEncrypted   bool
-	SenderPubkey  string
-	Algorithm     string
+	IsEncrypted  bool
+	SenderPubkey string
+	Algorithm    string
 
 	// Transport it arrived on
 	Transport TransportType

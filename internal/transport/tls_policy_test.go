@@ -67,7 +67,7 @@ func TestEncryptionToOtherMailServers(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeMX(t, c.how)
 			f.cert = cert
-			tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, nil, zap.NewNop())
+			tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, zap.NewNop())
 			if err != nil {
 				t.Fatal(err)
 			}

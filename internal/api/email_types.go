@@ -254,18 +254,8 @@ type EncryptionCapabilityResponse struct {
 	// Npub is the user's Nostr public key (hex)
 	Npub string `json:"npub"`
 
-	// HasNIP46 indicates if the user has an active NIP-46 bunker connection
-	// If true, server can encrypt/decrypt on their behalf
-	HasNIP46 bool `json:"has_nip46"`
-
 	// PreferredMode is the recommended encryption mode for this user
 	PreferredMode encryption.EncryptionMode `json:"preferred_mode"`
-
-	// CanServerEncrypt indicates server can encrypt for this user
-	CanServerEncrypt bool `json:"can_server_encrypt"`
-
-	// CanServerDecrypt indicates server can decrypt for this user
-	CanServerDecrypt bool `json:"can_server_decrypt"`
 }
 
 // DecryptRequestV2 is a request to decrypt an email body client-side

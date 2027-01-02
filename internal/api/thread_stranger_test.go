@@ -124,7 +124,7 @@ func insertTestEmail(
 //	  → known → new_participant=false, but sender_check="failed" in response
 func TestStrangerInConversationNewParticipantFlag(t *testing.T) {
 	db := strangerTestDB(t)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	const (
@@ -229,7 +229,7 @@ func TestStrangerInConversationNewParticipantFlag(t *testing.T) {
 // often they write themselves or whom they copy in.
 func TestNewcomerMark(t *testing.T) {
 	db := strangerTestDB(t)
-	handler := NewEmailHandler(email.NewService(nil, nil, nil, db, zap.NewNop()), zap.NewNop())
+	handler := NewEmailHandler(email.NewService(nil, nil, db, zap.NewNop()), zap.NewNop())
 	const me, alice, carol, eve, mal = "me@n.test", "alice@n.test", "carol@n.test", "eve@n.test", "mal@n.test"
 	parent := ""
 	n := 0
@@ -300,7 +300,7 @@ func TestThreadNamesTheUsersOwnAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := insertTestEmail(t, db, alicePK, "<own@n.test>", "", "bob@n.test", "alias@cloistr.xyz", "received", "")
-	handler := NewEmailHandler(email.NewService(nil, nil, nil, db, zap.NewNop()), zap.NewNop())
+	handler := NewEmailHandler(email.NewService(nil, nil, db, zap.NewNop()), zap.NewNop())
 	w := callGetThread(handler, alicePK, *e.ThreadID, true)
 	if !strings.Contains(w.Body.String(), `"own_addresses":["alias@cloistr.xyz"]`) {
 		t.Errorf("own addresses missing: %s", w.Body.String())
@@ -311,7 +311,7 @@ func TestThreadNamesTheUsersOwnAddresses(t *testing.T) {
 // without marking received messages read (R26).
 func TestStrangerPeekDoesNotMarkRead(t *testing.T) {
 	db := strangerTestDB(t)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	user := strangerTestUser2

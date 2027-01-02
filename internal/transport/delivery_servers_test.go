@@ -144,7 +144,7 @@ func sendTo(t *testing.T, limit time.Duration, mx map[string][]*fakeMX, to ...st
 
 func sendToLogging(t *testing.T, logger *zap.Logger, limit time.Duration, mx map[string][]*fakeMX, to ...string) (map[string]RecipientResult, error) {
 	t.Helper()
-	tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, nil, logger)
+	tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect, Timeout: time.Second}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

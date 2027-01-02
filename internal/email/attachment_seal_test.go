@@ -194,7 +194,7 @@ func TestE2ESealedAttachments(t *testing.T) {
 	)
 	sealer := newTestSealer(t)
 	svcKey := newServiceSigner(t)
-	svc := NewService(idSvc, nil, encSvc, db, logger).
+	svc := NewService(idSvc, nil, db, logger).
 		WithBlossom(servers, 1).
 		WithAttachmentSealing(sealer, svcKey)
 
@@ -293,12 +293,12 @@ func TestE2ESealedAttachments(t *testing.T) {
 	}
 
 	// A service with a different KEK cannot open it either.
-	wrongKEK := NewService(idSvc, nil, encSvc, db, logger).WithBlossom(servers, 1).WithAttachmentSealing(newTestSealer(t), svcKey)
+	wrongKEK := NewService(idSvc, nil, db, logger).WithBlossom(servers, 1).WithAttachmentSealing(newTestSealer(t), svcKey)
 	if res, err := wrongKEK.GetAttachment(ctx, me, inbound.ID, inAtt.ID); err == nil || (res != nil && len(res.Data) > 0) {
 		t.Error("wrong KEK opened the attachment")
 	}
 	// Without sealing configured, a sealed row is refused rather than served raw.
-	noSeal := NewService(idSvc, nil, encSvc, db, logger).WithBlossom(servers, 1)
+	noSeal := NewService(idSvc, nil, db, logger).WithBlossom(servers, 1)
 	if res, err := noSeal.GetAttachment(ctx, me, inbound.ID, inAtt.ID); err == nil || (res != nil && len(res.Data) > 0) {
 		t.Error("service without a sealer served a sealed blob")
 	}

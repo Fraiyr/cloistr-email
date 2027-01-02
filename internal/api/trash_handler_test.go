@@ -100,7 +100,7 @@ func callDeleteDraft(h *EmailHandler, caller, draftID string) *httptest.Response
 
 func TestRestoreEmailScopeAndFolder(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser, trashUser2)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	// Insert an email into Archive folder for trashUser and delete it.
@@ -160,7 +160,7 @@ func TestRestoreEmailScopeAndFolder(t *testing.T) {
 
 func TestDeleteForeverOnlyFromTrash(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser, trashUser2)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	// Live email: delete-forever must return 409.
@@ -191,7 +191,7 @@ func TestDeleteForeverOnlyFromTrash(t *testing.T) {
 
 func TestDeleteForeverMailboxScoped(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser, trashUser2)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	e := insertTestEmail(t, db, trashUser, "<scope-forever@test>", "", "a@test.com", trashUser, "received", "")
@@ -218,7 +218,7 @@ func TestDeleteForeverMailboxScoped(t *testing.T) {
 
 func TestEmptyTrashOnlyCallerTrash(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser, trashUser2)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	ctx := context.Background()
@@ -267,7 +267,7 @@ func TestEmptyTrashOnlyCallerTrash(t *testing.T) {
 
 func TestDeleteEmailV2OnDraftHardDeletes(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	ctx := context.Background()
@@ -306,7 +306,7 @@ func TestDeleteEmailV2OnDraftHardDeletes(t *testing.T) {
 
 func TestDeleteDraftV2HardDeletes(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser, trashUser2)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	ctx := context.Background()
@@ -349,7 +349,7 @@ func TestDeleteDraftV2HardDeletes(t *testing.T) {
 // non-draft email (received/sent) returns 404.
 func TestDeleteDraftV2RefusesNonDraft(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser)
-	svc := email.NewService(nil, nil, nil, db, zap.NewNop())
+	svc := email.NewService(nil, nil, db, zap.NewNop())
 	handler := NewEmailHandler(svc, zap.NewNop())
 
 	msg := insertTestEmail(t, db, trashUser, "<rcvd2@test>", "", "a@test.com", trashUser, "received", "")
@@ -371,7 +371,7 @@ func TestDeleteDraftV2RefusesNonDraft(t *testing.T) {
 func TestGetEmailTellsMissingFromBroken(t *testing.T) {
 	db := trashTestDBCustom(t, trashUser, trashUser2)
 	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: trashUser, LocalPart: "me", Email: "me@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
-	svc := email.NewService(ids, nil, nil, db, zap.NewNop())
+	svc := email.NewService(ids, nil, db, zap.NewNop())
 	h := NewEmailHandler(svc, zap.NewNop())
 	theirs := insertTestEmail(t, db, trashUser2, "<theirs@get.test>", "", "a@x", "b@x", "received", "")
 	get := func(id string) int {

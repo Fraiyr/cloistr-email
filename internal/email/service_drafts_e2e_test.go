@@ -35,7 +35,7 @@ func TestE2EServerDrafts(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	svc := NewService(nil, nil, nil, db, logger)
+	svc := NewService(nil, nil, db, logger)
 
 	// The envelope fixture's sender is the draft owner, so the owner holds a
 	// wrapped key for it.

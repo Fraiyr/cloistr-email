@@ -33,7 +33,7 @@ func TestE2EUnreadInboxCount(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	svc := NewService(nil, nil, nil, db, logger)
+	svc := NewService(nil, nil, db, logger)
 
 	me, _ := nostr.GetPublicKey(nostr.GeneratePrivateKey())
 	other, _ := nostr.GetPublicKey(nostr.GeneratePrivateKey())

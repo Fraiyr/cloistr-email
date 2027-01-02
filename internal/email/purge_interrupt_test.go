@@ -50,7 +50,7 @@ func purgeSetup(t *testing.T) *purgeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc = NewService(nil, nil, nil, db, zap.NewNop()).WithAttachmentSealing(nil, auth)
+	e.svc = NewService(nil, nil, db, zap.NewNop()).WithAttachmentSealing(nil, auth)
 	e.svc.blossomServers = []blossom.Server{{URL: ts.URL}}
 	return e
 }

@@ -38,7 +38,7 @@ func TestE2EGetEmailCarriesThreadAndSenderCheck(t *testing.T) {
 		nopResolver{},
 		logger,
 	)
-	svc := NewService(idSvc, nil, nil, db, logger)
+	svc := NewService(idSvc, nil, db, logger)
 
 	failed := "failed"
 	e := &storage.Email{

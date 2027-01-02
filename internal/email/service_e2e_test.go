@@ -131,7 +131,7 @@ func TestE2EServerSideEncryptionRoundTrip(t *testing.T) {
 		logger,
 	)
 
-	svc := NewService(idSvc, nil, encSvc, db, logger)
+	svc := NewService(idSvc, nil, db, logger)
 
 	// Ensure a mailbox exists for the sender's pubkey (emails.mailbox_pubkey FK).
 	if _, err := db.EnsureMailbox(ctx, pub); err != nil {
@@ -228,7 +228,7 @@ func TestE2EListEmailsUnprovisionedUser(t *testing.T) {
 	}
 
 	// ListEmails only touches s.db; the other deps are irrelevant here.
-	svc := NewService(nil, nil, nil, db, logger)
+	svc := NewService(nil, nil, db, logger)
 
 	// A fresh, never-provisioned pubkey: no users row exists for it.
 	sk := nostr.GeneratePrivateKey()

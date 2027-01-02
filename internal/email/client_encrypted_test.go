@@ -37,7 +37,7 @@ func envelopeSender(t *testing.T) string {
 // sentRaw is what our own sender puts on the wire for a client-encrypted mail.
 func sentRaw(t *testing.T, to, body string, atts ...transport.Attachment) []byte {
 	t.Helper()
-	tr, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "localhost", Port: 25}, nil, zap.NewNop())
+	tr, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "localhost", Port: 25}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestE2EEncryptedMailIsLeftToTheBrowser(t *testing.T) {
 	f.proc.SetAttachmentUploader(NewBlossomAttachmentUploader(svcKey, sealer, servers, 1, zap.NewNop()))
 	idSvc := identity.NewService(staticAddressStore{&identity.UnifiedAddress{Npub: pk, LocalPart: "x", Email: addr, Verified: true}}, nopResolver{}, zap.NewNop())
 	encSvc := encryption.NewEncryptionService(refusingStore{refusingSigner{&localNIP44Signer{pubkey: pk}, t}}, zap.NewNop())
-	svc := NewService(idSvc, nil, encSvc, f.db, zap.NewNop()).WithBlossom(servers, 1).WithAttachmentSealing(sealer, svcKey)
+	svc := NewService(idSvc, nil, f.db, zap.NewNop()).WithBlossom(servers, 1).WithAttachmentSealing(sealer, svcKey)
 
 	file := string(clientEnvelope(t))
 	mustDeliver(t, f, addr, sentRaw(t, addr, env, transport.Attachment{

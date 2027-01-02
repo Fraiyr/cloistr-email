@@ -100,23 +100,12 @@ func main() {
 		logger.Fatal("Failed to initialize session store", zap.Error(err))
 	}
 
-	// Initialize NIP-46 auth handler
-	authHandler, err := auth.NewNIP46Handler(
-		cfg.NSECBunkerRelayURL,
-		sessionStore,
-		logger,
-	)
-	if err != nil {
-		logger.Fatal("Failed to initialize auth handler", zap.Error(err))
-	}
+	// Sessions: Mail's own, and the signer's
+	authHandler := auth.NewNIP46Handler(sessionStore, logger)
 	// Unified-auth slice 3: fall back to signer session validation when Redis
 	// misses. Both URLs are required by config.Load.
 	authHandler.WithSignerURL(cfg.SignerURL)
 	logger.Info("Signer session fallback enabled", zap.String("signer_url", cfg.SignerURL))
-	// Option D: signer-as-bunker bootstrap relay.
-	authHandler.WithNostrConnectRelay(cfg.NostrConnectRelay)
-	logger.Info("NostrConnect relay configured", zap.String("relay_url", cfg.NostrConnectRelay))
-
 	// Initialize relay preferences client (cloistr-common integration)
 	relayClient, err := relays.NewClient(logger)
 	if err != nil {
@@ -156,10 +145,6 @@ func main() {
 		logger.Info("Sender addresses are checked for every message against the live address table shared with cloistr-me")
 	}
 
-	// EmailEncryptor performs server-side NIP-44 using the user's bunker
-	// (NIP46Handler satisfies encryption.Encryptor) and NIP-05 key resolution.
-	emailEncryptor := encryption.NewEmailEncryptor(authHandler, nip05Resolver, logger)
-
 	smtpOutConfig := &transport.SMTPConfig{
 		Host:         cfg.SMTPHost,
 		Port:         cfg.SMTPPort,
@@ -180,7 +165,7 @@ func main() {
 			PrivateKey: cfg.DKIMPrivateKey,
 		}
 	}
-	smtpTransport, err := transport.NewSMTPTransport(smtpOutConfig, emailEncryptor, logger)
+	smtpTransport, err := transport.NewSMTPTransport(smtpOutConfig, logger)
 	if err != nil {
 		logger.Fatal("Failed to initialize SMTP transport", zap.Error(err))
 	}
@@ -204,10 +189,6 @@ func main() {
 	defer stopSubscriber()
 	go domainRegistry.StartSubscriber(subscriberCtx)
 
-	// Server-side decryption on read uses a NIP-46-backed signer store.
-	signerStore := auth.NewNIP46SignerStore(authHandler)
-	encryptionSvc := encryption.NewEncryptionService(signerStore, logger)
-
 	// Key discovery for the compose page goes through the same resolver the
 	// send path checks client-mode keys against.
 	apiHandler.SetRecipientResolver(identitySvc)
@@ -216,7 +197,7 @@ func main() {
 		ratelimit.DiscoverPerMinute, ratelimit.DiscoverPerHour, ratelimit.DiscoverPerDay,
 	))
 
-	emailSvc := email.NewService(identitySvc, transportMgr, encryptionSvc, db, logger)
+	emailSvc := email.NewService(identitySvc, transportMgr, db, logger)
 	// Declared out here because the inbound processor needs the same servers to
 	// store attachments arriving over SMTP; it was previously scoped to this
 	// block, which is part of why inbound attachments had nowhere to go.
@@ -594,8 +575,6 @@ func buildRouter(
 	// API v2 auth routes — Option D signer-as-bunker bootstrap + NIP-46 status
 	authV2Routes := v2.PathPrefix("/auth").Subrouter()
 	authV2Routes.Use(apiHandler.AuthMiddleware)
-	authV2Routes.HandleFunc("/nostrconnect/init", apiHandler.InitNostrConnect).Methods("POST")
-	authV2Routes.HandleFunc("/nip46/status", apiHandler.NIP46Status).Methods("GET")
 
 	// Internal domain-admin API — served-domain + per-domain DKIM management,
 	// consumed by the admin page (cloistr-me). Guarded by INTERNAL_API_SECRET;

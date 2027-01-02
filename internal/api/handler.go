@@ -348,7 +348,7 @@ func (h *Handler) GetMyKey(w http.ResponseWriter, r *http.Request) {
 // validEncryptionModes are the modes a user may choose as their send default.
 // Anything else is rejected rather than stored, so a typo cannot silently
 // disable encryption for every future message.
-var validEncryptionModes = map[string]bool{"client": true, "server": true, "none": true}
+var validEncryptionModes = map[string]bool{"client": true, "none": true}
 
 // canonicalEncryptionMode maps the legacy "e2e" spelling of the client-side
 // mode to "client", the name the UI and the rest of the service use. The
@@ -391,16 +391,9 @@ func (h *Handler) GetEncryptionCapabilities(w http.ResponseWriter, r *http.Reque
 		mode = string(encryption.ModeNone)
 	}
 
-	// A live bunker connection is what lets the server encrypt/decrypt on the
-	// user's behalf (see NIP46Status), so it governs both capability flags.
-	hasNIP46 := h.auth.HasBunkerConnection(userID)
-
 	resp := EncryptionCapabilityResponse{
-		Npub:             userID,
-		HasNIP46:         hasNIP46,
-		PreferredMode:    encryption.EncryptionMode(mode),
-		CanServerEncrypt: hasNIP46,
-		CanServerDecrypt: hasNIP46,
+		Npub:          userID,
+		PreferredMode: encryption.EncryptionMode(mode),
 	}
 	if npub, err := nip19.EncodePublicKey(userID); err == nil {
 		resp.Npub = npub
@@ -452,7 +445,7 @@ func (h *Handler) SetEncryptionPreference(w http.ResponseWriter, r *http.Request
 	}
 	req.Mode = canonicalEncryptionMode(req.Mode)
 	if !validEncryptionModes[req.Mode] {
-		errors.BadRequest("INVALID_MODE", "mode must be one of: client, server, none").WriteResponse(w)
+		errors.BadRequest("INVALID_MODE", "mode must be one of: client, none").WriteResponse(w)
 		return
 	}
 

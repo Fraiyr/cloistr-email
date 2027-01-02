@@ -40,7 +40,7 @@ func TestSentFileThatCannotBeStoredIsSaid(t *testing.T) {
 	t.Cleanup(files.Close)
 
 	host, port := chattyServer(t)
-	out, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: host, Port: port, Timeout: 5 * time.Second}, nil, zap.NewNop())
+	out, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: host, Port: port, Timeout: 5 * time.Second}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestSentFileThatCannotBeStoredIsSaid(t *testing.T) {
 	}
 	enc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: pub}}, zap.NewNop())
 	ids := identity.NewService(staticAddressStore{&identity.UnifiedAddress{Npub: pub, LocalPart: strings.Split(addr, "@")[0], Email: addr, Verified: true}}, nopResolver{}, zap.NewNop())
-	svc := NewService(ids, manager, enc, f.db, zap.NewNop()).
+	svc := NewService(ids, manager, f.db, zap.NewNop()).
 		WithBlossom([]blossom.Server{{URL: files.URL}}, 1).WithAttachmentSealing(newTestSealer(t), serviceKey)
 
 	onlyFile := func(emailID string) *storage.Attachment {

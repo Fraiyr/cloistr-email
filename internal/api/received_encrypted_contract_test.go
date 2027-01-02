@@ -54,7 +54,7 @@ func TestReceivedEncryptedMailContract(t *testing.T) {
 	}
 	envelope := strings.TrimSpace(string(b))
 
-	tr, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "localhost", Port: 25}, nil, zap.NewNop())
+	tr, err := transport.NewSMTPTransport(&transport.SMTPConfig{Host: "localhost", Port: 25}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestReceivedEncryptedMailContract(t *testing.T) {
 	}
 
 	ids := identity.NewService(oneAddress{a: &identity.UnifiedAddress{Npub: alicePK, LocalPart: "alice", Email: "alice@cloistr.xyz", Verified: true}}, nil, zap.NewNop())
-	h := NewEmailHandler(email.NewService(ids, nil, nil, db, zap.NewNop()), zap.NewNop())
+	h := NewEmailHandler(email.NewService(ids, nil, db, zap.NewNop()), zap.NewNop())
 	rows, _, err := db.ListEmails(ctx, alicePK, nil, storage.ListOptions{Limit: 10})
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("%d messages stored, %v", len(rows), err)

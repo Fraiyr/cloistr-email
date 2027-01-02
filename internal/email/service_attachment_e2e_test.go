@@ -84,7 +84,7 @@ func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 	ts := httptest.NewServer(mock.handler())
 	defer ts.Close()
 
-	svc := NewService(idSvc, nil, encSvc, db, logger).
+	svc := NewService(idSvc, nil, db, logger).
 		WithBlossom([]blossom.Server{{URL: ts.URL, Priority: 0}}, 1)
 
 	// Seed mailbox + a parent email row (attachments.email_id FK).

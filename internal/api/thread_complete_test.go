@@ -19,7 +19,7 @@ func ptr(s string) *string { return &s }
 
 func threadHandler(t *testing.T) (*EmailHandler, *storage.PostgreSQL) {
 	db := strangerTestDB(t)
-	return NewEmailHandler(email.NewService(nil, nil, nil, db, zap.NewNop()), zap.NewNop()), db
+	return NewEmailHandler(email.NewService(nil, nil, db, zap.NewNop()), zap.NewNop()), db
 }
 
 func store(t *testing.T, db *storage.PostgreSQL, e storage.Email) *storage.Email {

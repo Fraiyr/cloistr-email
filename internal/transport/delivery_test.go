@@ -15,7 +15,7 @@ import (
 // directTo is a direct-delivery transport whose mail servers answer as told.
 func directTo(t *testing.T, mx map[string][]string, answers map[string]error) (*SMTPTransport, *[]string) {
 	t.Helper()
-	tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect}, nil, zap.NewNop())
+	tr, err := NewSMTPTransport(&SMTPConfig{DeliveryMode: DeliveryModeDirect}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}

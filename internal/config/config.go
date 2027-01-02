@@ -54,8 +54,6 @@ type Config struct {
 	AttachmentKEK     string
 	BlossomSigningKey string
 
-	// Nostr
-	NSECBunkerRelayURL string
 	IdentityServiceURL string
 
 	// cloistr-me integration (address verification)
@@ -104,12 +102,6 @@ type Config struct {
 	// Unified-auth: Cloistr signer session validation (slice 3 — auth only).
 	// Required (MAIL_SIGNER_URL): there is no built-in production address.
 	SignerURL string
-
-	// NostrConnectRelay is the relay used for the signer-as-bunker bootstrap
-	// (Option D).  The server posts a nostrconnect:// URI to the signer, the
-	// signer publishes a kind-24133 ACK, and the server upgrades the session
-	// to a live bunker connection.  Required (MAIL_NOSTRCONNECT_RELAY).
-	NostrConnectRelay string
 
 	// Logging
 	LogLevel string
@@ -161,8 +153,6 @@ func Load() (*Config, error) {
 		AttachmentKEK:     getEnv("ATTACHMENT_KEK", ""),
 		BlossomSigningKey: getEnv("MAIL_BLOSSOM_SIGNING_KEY", ""),
 
-		// Nostr
-		NSECBunkerRelayURL: getEnvRequired("NSECBUNKER_RELAY_URL"),
 		IdentityServiceURL: getEnv("IDENTITY_SERVICE_URL", "http://localhost:3000"),
 
 		// cloistr-me integration (address verification)
@@ -183,9 +173,6 @@ func Load() (*Config, error) {
 		// Unified-auth signer URL. Required: an unset value must not silently
 		// point a non-production deployment at the production signer.
 		SignerURL: getEnvRequired("MAIL_SIGNER_URL"),
-
-		// NostrConnect relay for signer-as-bunker bootstrap (Option D)
-		NostrConnectRelay: getEnvRequired("MAIL_NOSTRCONNECT_RELAY"),
 
 		// Logging
 		LogLevel: getEnv("LOG_LEVEL", "info"),
