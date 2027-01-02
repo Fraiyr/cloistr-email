@@ -297,6 +297,9 @@ func (h *Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 
 	session, err := h.auth.ValidateSession(ctx, oldToken)
 	if err != nil {
+		if h.sessionUnavailable(w, err) {
+			return
+		}
 		h.logger.Debug("RefreshToken: session validation failed", zap.Error(err))
 		errors.Unauthorized("AUTH_INVALID", "invalid or expired session").WriteResponse(w)
 		return
@@ -379,6 +382,9 @@ func (h *Handler) TokenInfo(w http.ResponseWriter, r *http.Request) {
 
 	session, err := h.auth.ValidateSession(ctx, token)
 	if err != nil {
+		if h.sessionUnavailable(w, err) {
+			return
+		}
 		h.logger.Debug("TokenInfo: invalid token", zap.Error(err))
 		h.respondJSON(w, http.StatusUnauthorized, csTokenInfoResponse{Valid: false})
 		return

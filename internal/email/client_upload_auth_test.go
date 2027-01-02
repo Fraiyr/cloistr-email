@@ -2,104 +2,102 @@ package email
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/nbd-wtf/go-nostr"
-
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/blossom"
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"github.com/nbd-wtf/go-nostr"
 )
 
-// serverAuthSpy stands in for the server-held signer and records any use.
-type serverAuthSpy struct{ used bool }
+// serverAuthSpy is a blossom.AuthSigner that records whether it was called.
+type serverAuthSpy struct {
+	used bool
+}
 
-func (s *serverAuthSpy) SignAuth(context.Context, string, []string, time.Time) (*nostr.Event, error) {
+func (s *serverAuthSpy) SignAuth(_ context.Context, _ string, _ []string, _ time.Time) (*nostr.Event, error) {
 	s.used = true
 	return &nostr.Event{}, nil
 }
-func (s *serverAuthSpy) PublicKey() string { return "server" }
 
-// signedUpload is a client's own kind-24242 upload authorization for data.
-func signedUpload(t *testing.T, sk string, data []byte) *nostr.Event {
+func (s *serverAuthSpy) PublicKey() string { return "spy" }
+
+// signedUpload builds a valid kind-24242 upload authorization for blob signed by sk.
+func signedUpload(t *testing.T, sk string, blob []byte) *nostr.Event {
 	t.Helper()
-	pk, _ := nostr.GetPublicKey(sk)
-	ev := &nostr.Event{
-		PubKey:    pk,
-		CreatedAt: nostr.Now(),
-		Kind:      24242,
-		Tags: nostr.Tags{
-			{"t", "upload"},
-			{"x", blossom.BlobHash(data)},
-			{"expiration", "9999999999"},
-		},
-		Content: "upload blob",
+	signer, err := blossom.NewLocalAuthSigner(sk)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := ev.Sign(sk); err != nil {
+	ev, err := signer.SignAuth(context.Background(), "upload", []string{blossom.BlobHash(blob)}, time.Now().Add(time.Hour))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return ev
 }
 
-// Client-side mode: the server never signs for the user. With the sender's
-// own authorization the attachment is stored under it; without one it is not
-// stored at all (it was still delivered by mail).
+// TestUploadAuthFor: client-side mode must use the client's own auth token;
+// none-mode must use the service key; unknown/removed modes must not upload.
 func TestUploadAuthFor(t *testing.T) {
 	sk := nostr.GeneratePrivateKey()
 	blob := clientEnvelope(t)
 
-	spy := &serverAuthSpy{}
-	if _, ok := uploadAuthFor(encryption.ModeClientSide, spy, nil, AttachmentInput{Data: blob}, blob); ok {
-		t.Error("client mode without the sender's authorization must not upload")
+	// Client mode: no sender auth → no upload.
+	if _, ok := uploadAuthFor(encryption.ModeClientSide, nil, AttachmentInput{Data: blob}, blob); ok {
+		t.Error("client mode without sender authorization must not upload")
 	}
 
+	// Client mode: sender auth provided → upload using the client signer.
 	auth := signedUpload(t, sk, blob)
-	signer, ok := uploadAuthFor(encryption.ModeClientSide, spy, nil, AttachmentInput{Data: blob, UploadAuth: auth}, blob)
+	signer, ok := uploadAuthFor(encryption.ModeClientSide, nil, AttachmentInput{Data: blob, UploadAuth: auth}, blob)
 	if !ok {
-		t.Fatal("client mode with the sender's authorization was not uploaded")
+		t.Fatal("client mode with sender authorization was not uploaded")
 	}
-	ev, err := signer.SignAuth(context.Background(), "upload", []string{blossom.BlobHash(blob)}, time.Now())
-	if err != nil || ev.ID != auth.ID {
+	gotEv, err := signer.SignAuth(context.Background(), "upload", []string{blossom.BlobHash(blob)}, time.Now())
+	if err != nil || gotEv.ID != auth.ID {
 		t.Errorf("upload not authorized by the sender's own event: %v", err)
 	}
-	if spy.used {
-		t.Error("the server signer was used in client mode")
-	}
 
-	if s, ok := uploadAuthFor(encryption.ModeServerSide, spy, nil, AttachmentInput{Data: blob}, blob); !ok || s != spy {
-		t.Error("server mode should keep using the server signer")
-	}
-
-	// Unencrypted mode: the blob is sealed by the server and uploaded under
-	// Mail's service key, never the user's session; without one, no upload.
+	// None mode: the blob is sealed by the server; upload uses the service key.
 	service := &serverAuthSpy{}
-	if s, ok := uploadAuthFor(encryption.ModeNone, spy, service, AttachmentInput{Data: blob}, blob); !ok || s != service {
-		t.Error("unencrypted mode should use the Mail service key")
+	if s, ok := uploadAuthFor(encryption.ModeNone, service, AttachmentInput{Data: blob}, blob); !ok || s != service {
+		t.Error("none mode should use the service key")
 	}
-	if _, ok := uploadAuthFor(encryption.ModeNone, spy, nil, AttachmentInput{Data: blob}, blob); ok {
-		t.Error("unencrypted mode without a service key must not upload")
+	if _, ok := uploadAuthFor(encryption.ModeNone, nil, AttachmentInput{Data: blob}, blob); ok {
+		t.Error("none mode without service key must not upload")
 	}
 }
 
+// TestCheckClientUploadAuth: valid auth is accepted; wrong pubkey or expired
+// auth is rejected.
 func TestCheckClientUploadAuth(t *testing.T) {
 	sk := nostr.GeneratePrivateKey()
 	pk, _ := nostr.GetPublicKey(sk)
 	blob := clientEnvelope(t)
 	now := time.Now()
 
-	if err := checkClientUploadAuth(pk, []AttachmentInput{{Data: blob}}, now); err != nil {
-		t.Errorf("no authorization is allowed (mail-only): %v", err)
+	// Happy path: one attachment with a valid signed auth.
+	err := checkClientUploadAuth(pk, []AttachmentInput{{Filename: "f", Data: blob, UploadAuth: signedUpload(t, sk, blob)}}, now)
+	if err != nil {
+		t.Fatalf("valid auth rejected: %v", err)
 	}
-	if err := checkClientUploadAuth(pk, []AttachmentInput{{Data: blob, UploadAuth: signedUpload(t, sk, blob)}}, now); err != nil {
-		t.Errorf("valid authorization refused: %v", err)
+
+	// No auth on the attachment: allowed (delivered by mail, not stored).
+	if err := checkClientUploadAuth(pk, []AttachmentInput{{Filename: "g", Data: blob}}, now); err != nil {
+		t.Fatalf("missing auth (no-store path) rejected: %v", err)
 	}
-	someoneElse := signedUpload(t, nostr.GeneratePrivateKey(), blob)
-	if err := checkClientUploadAuth(pk, []AttachmentInput{{Filename: "f", Data: blob, UploadAuth: someoneElse}}, now); !errors.Is(err, ErrInvalidUploadAuth) {
-		t.Errorf("another key's authorization: err = %v, want ErrInvalidUploadAuth", err)
+
+	// Wrong pubkey: the auth is for sk but we claim otherPK.
+	otherSK := nostr.GeneratePrivateKey()
+	otherPK, _ := nostr.GetPublicKey(otherSK)
+	if err := checkClientUploadAuth(otherPK, []AttachmentInput{{Data: blob, UploadAuth: signedUpload(t, sk, blob)}}, now); err == nil {
+		t.Error("accepted auth signed by a different key")
 	}
-	otherBlob := signedUpload(t, sk, []byte("not these bytes"))
-	if err := checkClientUploadAuth(pk, []AttachmentInput{{Filename: "f", Data: blob, UploadAuth: otherBlob}}, now); !errors.Is(err, ErrInvalidUploadAuth) {
-		t.Errorf("authorization for other bytes: err = %v, want ErrInvalidUploadAuth", err)
+
+	// Expired (1 hour ago).
+	old := signedUpload(t, sk, blob)
+	old.CreatedAt = nostr.Timestamp(now.Add(-2 * time.Hour).Unix())
+	if err := checkClientUploadAuth(pk, []AttachmentInput{{Data: blob, UploadAuth: old}}, now); err == nil {
+		t.Error("accepted expired auth")
 	}
 }

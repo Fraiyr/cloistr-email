@@ -50,21 +50,20 @@ func TestTransportManager(t *testing.T) {
 func TestMessage(t *testing.T) {
 	t.Run("Message struct fields", func(t *testing.T) {
 		msg := &transport.Message{
-			FromAddress:         "alice@cloistr.xyz",
-			ToAddresses:         []string{"bob@example.com"},
-			CCAddresses:         []string{"carol@example.com"},
-			BCCAddresses:        []string{"dave@example.com"},
-			SenderPubkey:        "abc123",
-			RecipientPubkeys:    map[string]string{"bob@example.com": "def456"},
-			Subject:             "Test Subject",
-			Body:                "Test Body",
-			HTMLBody:            "<p>Test Body</p>",
-			IsPreEncrypted:      false,
-			EncryptionRequested: true,
-			MessageID:           "msg123@cloistr.xyz",
-			InReplyTo:           "original@example.com",
-			References:          []string{"ref1@example.com", "ref2@example.com"},
-			PreferredTransport:  transport.TransportSMTP,
+			FromAddress:        "alice@cloistr.xyz",
+			ToAddresses:        []string{"bob@example.com"},
+			CCAddresses:        []string{"carol@example.com"},
+			BCCAddresses:       []string{"dave@example.com"},
+			SenderPubkey:       "abc123",
+			RecipientPubkeys:   map[string]string{"bob@example.com": "def456"},
+			Subject:            "Test Subject",
+			Body:               "Test Body",
+			HTMLBody:           "<p>Test Body</p>",
+			IsPreEncrypted:     false,
+			MessageID:          "msg123@cloistr.xyz",
+			InReplyTo:          "original@example.com",
+			References:         []string{"ref1@example.com", "ref2@example.com"},
+			PreferredTransport: transport.TransportSMTP,
 		}
 
 		if msg.FromAddress != "alice@cloistr.xyz" {
@@ -126,7 +125,7 @@ func TestSMTPTransportCanDeliver(t *testing.T) {
 		Host: "localhost",
 		Port: 587,
 	}
-	smtpTransport, err := transport.NewSMTPTransport(config, nil, logger)
+	smtpTransport, err := transport.NewSMTPTransport(config, logger)
 	if err != nil {
 		t.Fatalf("Failed to create SMTP transport: %v", err)
 	}
@@ -163,7 +162,7 @@ func TestSMTPTransportType(t *testing.T) {
 		Host: "localhost",
 		Port: 587,
 	}
-	smtpTransport, err := transport.NewSMTPTransport(config, nil, logger)
+	smtpTransport, err := transport.NewSMTPTransport(config, logger)
 	if err != nil {
 		t.Fatalf("Failed to create SMTP transport: %v", err)
 	}

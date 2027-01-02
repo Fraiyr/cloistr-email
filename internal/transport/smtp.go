@@ -814,6 +814,9 @@ func (t *SMTPTransport) sendToDomain(ctx context.Context, domain string, encrypt
 				zap.Error(err))
 			continue
 		}
+		if policy != nil {
+			t.logger.Info("Delivered by the domain's own encryption policy (MTA-STS)", zap.String("domain", domain))
+		}
 		// Without the domain: one person's own domain names them.
 		t.logger.Info("Direct delivery successful", zap.Int("recipient_count", len(to)))
 	}

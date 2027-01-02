@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/config"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/storage"
+	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
 )
@@ -76,5 +78,47 @@ func TestEncryptionPreferenceRejectsUnknownMode(t *testing.T) {
 		if code != http.StatusBadRequest {
 			t.Errorf("mode %q: status %d, want 400", mode, code)
 		}
+	}
+}
+
+// Encryption on our server is gone and can no longer be chosen.
+func TestEncryptionPreferenceRejectsServerMode(t *testing.T) {
+	h := preferenceHandler(t)
+	code, body := call(t, h, alicePK, http.MethodPost, "/api/v1/encryption/preferred-mode", map[string]string{"mode": "server"})
+	if code != http.StatusBadRequest || body["code"] != "INVALID_MODE" {
+		t.Fatalf("status %d %v, want 400 INVALID_MODE", code, body)
+	}
+}
+
+// Whoever had chosen it before still reads "server": the page then tells them
+// once and lets them choose again.
+func TestEncryptionPreferenceServerCapabilitiesRead(t *testing.T) {
+	dbURL := testdb.Fresh(t)
+	db, err := storage.NewPostgres(dbURL, zap.NewNop())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := db.EnsureMailbox(ctx, alicePK); err != nil {
+		t.Fatalf("ensure mailbox: %v", err)
+	}
+	// Directly seed a "server" preference (as a legacy row would look).
+	if err := db.SetPreferredEncryptionMode(ctx, alicePK, "server"); err != nil {
+		t.Fatalf("seed preference: %v", err)
+	}
+	h := NewHandler(db, nil, nil, &config.Config{}, zap.NewNop())
+	r := mux.NewRouter()
+	r.Use(testUserMiddleware)
+	r.HandleFunc("/api/v2/email/capabilities", h.GetEncryptionCapabilities).Methods("GET")
+	code, out := call(t, r, alicePK, http.MethodGet, "/api/v2/email/capabilities", nil)
+	if code != http.StatusOK {
+		t.Fatalf("capabilities status %d", code)
+	}
+	if pm, _ := out["preferred_mode"].(string); pm != "server" {
+		t.Errorf("preferred_mode = %q, want server (stored legacy value must not be silently changed)", pm)
 	}
 }

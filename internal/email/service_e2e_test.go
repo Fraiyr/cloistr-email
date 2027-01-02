@@ -11,62 +11,10 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/testdb"
 	_ "github.com/lib/pq"
 	"github.com/nbd-wtf/go-nostr"
-	"github.com/nbd-wtf/go-nostr/nip44"
 	"go.uber.org/zap"
 )
 
-// This is a real end-to-end test of the server-side encryption round trip
-// against a live PostgreSQL instance. It exercises the actual Service.bodyAtRest
-// (encrypt-at-rest), storage.CreateEmail/GetEmail (real INSERT/SELECT incl. the
-// encryption_mode column), and Service.GetEmail (decrypt-by-stored-mode).
-//
-// SUBSTITUTION: the remote NIP-46 bunker is replaced with a local-key signer
-// that performs REAL NIP-44 (not a stub). The encryption.Signer interface is
-// the boundary; this proves the Service uses it correctly with genuine crypto.
-// It does NOT exercise the live bunker RPC, the SMTP wire, or the HTTP layer.
-//
 // Needs a Postgres; see internal/testdb.
-
-// localNIP44Signer is a real-crypto encryption.Signer backed by a local key.
-type localNIP44Signer struct {
-	sk     string
-	pubkey string
-}
-
-func (s *localNIP44Signer) Type() encryption.SignerType { return encryption.SignerTypeNIP46 }
-func (s *localNIP44Signer) Pubkey() string              { return s.pubkey }
-func (s *localNIP44Signer) CanEncrypt() bool            { return true }
-func (s *localNIP44Signer) CanDecrypt() bool            { return true }
-
-func (s *localNIP44Signer) Encrypt(ctx context.Context, plaintext, recipientPubkey string) (string, error) {
-	ck, err := nip44.GenerateConversationKey(recipientPubkey, s.sk)
-	if err != nil {
-		return "", err
-	}
-	return nip44.Encrypt(plaintext, ck)
-}
-
-func (s *localNIP44Signer) Decrypt(ctx context.Context, ciphertext, senderPubkey string) (string, error) {
-	ck, err := nip44.GenerateConversationKey(senderPubkey, s.sk)
-	if err != nil {
-		return "", err
-	}
-	return nip44.Decrypt(ciphertext, ck)
-}
-
-func (s *localNIP44Signer) SignEvent(ctx context.Context, event *nostr.Event) error {
-	return event.Sign(s.sk)
-}
-
-// localSignerStore returns the same local signer for any pubkey lookup.
-type localSignerStore struct{ signer *localNIP44Signer }
-
-func (st localSignerStore) GetSigner(ctx context.Context, pubkey string) (encryption.Signer, error) {
-	return st.signer, nil
-}
-func (st localSignerStore) SetSignerType(ctx context.Context, pubkey string, t encryption.SignerType) error {
-	return nil
-}
 
 // staticAddressStore satisfies identity.AddressStore for a single verified sender.
 type staticAddressStore struct{ addr *identity.UnifiedAddress }
@@ -99,115 +47,6 @@ func (s staticAddressStore) LocalPartExists(ctx context.Context, localPart strin
 type nopResolver struct{}
 
 func (nopResolver) ResolvePubkey(ctx context.Context, email string) (string, error) { return "", nil }
-
-func TestE2EServerSideEncryptionRoundTrip(t *testing.T) {
-	dbURL := testdb.Fresh(t)
-	logger := zap.NewNop()
-	ctx := context.Background()
-
-	db, err := storage.NewPostgres(dbURL, logger)
-	if err != nil {
-		t.Fatalf("connect db: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	// Sender keypair (stands in for the user's bunker key).
-	sk := nostr.GeneratePrivateKey()
-	pub, err := nostr.GetPublicKey(sk)
-	if err != nil {
-		t.Fatalf("derive pubkey: %v", err)
-	}
-
-	// Real NIP-44 signer + encryption service.
-	encSvc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: pub}}, logger)
-
-	// Identity service with a verified address for the sender.
-	idSvc := identity.NewService(
-		staticAddressStore{&identity.UnifiedAddress{Npub: pub, LocalPart: "alice", Email: "alice@cloistr.xyz", Verified: true}},
-		nopResolver{},
-		logger,
-	)
-
-	svc := NewService(idSvc, nil, db, logger)
-
-	// Ensure a mailbox exists for the sender's pubkey (emails.mailbox_pubkey FK).
-	if _, err := db.EnsureMailbox(ctx, pub); err != nil {
-		t.Fatalf("ensure mailbox: %v", err)
-	}
-
-	const plaintext = "the eagle lands at midnight \U0001F985"
-
-	// 1. Real at-rest encryption via the actual Service method.
-	storedBody, mode := svc.bodyAtRest(ctx, &SendRequest{
-		EncryptionMode: encryption.ModeServerSide,
-		SenderNpub:     pub,
-		Body:           plaintext,
-	})
-	if mode != "server" {
-		t.Fatalf("mode = %q, want server", mode)
-	}
-	if storedBody == "" || storedBody == plaintext {
-		t.Fatalf("body not encrypted at rest: %q", storedBody)
-	}
-
-	// 2. Persist via the real storage layer.
-	em := &storage.Email{
-		MailboxPubkey:  pub,
-		FromAddress:    "alice@cloistr.xyz",
-		ToAddress:      "bob@example.com",
-		Subject:        "ops",
-		Body:           storedBody,
-		IsEncrypted:    true,
-		EncryptionMode: &mode,
-		SenderNpub:     &pub,
-		Direction:      "sent",
-		Folder:         "Sent",
-		Status:         "active",
-	}
-	if err := db.CreateEmail(ctx, em); err != nil {
-		t.Fatalf("create email: %v", err)
-	}
-
-	// 3. SOURCE CHECK: the row in the database holds ciphertext, not plaintext.
-	raw, err := sql.Open("postgres", dbURL)
-	if err != nil {
-		t.Fatalf("raw open: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
-	var dbBody, dbMode string
-	var dbEncrypted bool
-	if err := raw.QueryRowContext(ctx,
-		"SELECT body, encryption_mode, is_encrypted FROM emails WHERE id = $1", em.ID,
-	).Scan(&dbBody, &dbMode, &dbEncrypted); err != nil {
-		t.Fatalf("raw select: %v", err)
-	}
-	if dbBody == plaintext {
-		t.Fatalf("PLAINTEXT LEAK: body stored in clear")
-	}
-	if dbBody != storedBody {
-		t.Fatalf("stored body mismatch")
-	}
-	if dbMode != "server" || !dbEncrypted {
-		t.Fatalf("stored mode=%q is_encrypted=%v, want server/true", dbMode, dbEncrypted)
-	}
-
-	// 4. DESTINATION CHECK: read back through the real Service and decrypt.
-	got, err := svc.GetEmail(ctx, pub, em.ID)
-	if err != nil {
-		t.Fatalf("get email: %v", err)
-	}
-	if got.RequiresClientDecryption {
-		t.Fatalf("expected server-side decryption, got RequiresClientDecryption")
-	}
-	if got.Body != plaintext {
-		t.Fatalf("round-trip mismatch:\n got:  %q\n want: %q", got.Body, plaintext)
-	}
-
-	t.Logf("OK: plaintext=%q stored as ciphertext (%d bytes), mode=%q, decrypted back equal", plaintext, len(dbBody), dbMode)
-}
 
 // TestE2EListEmailsUnprovisionedUser guards the graceful-degradation fix:
 // an authenticated npub with no users row (not yet provisioned by cloistr-me /
@@ -246,5 +85,98 @@ func TestE2EListEmailsUnprovisionedUser(t *testing.T) {
 	}
 	if len(emails) != 0 {
 		t.Fatalf("len(emails) = %d, want 0", len(emails))
+	}
+}
+
+// TestStoredServerModeRowReturnsAsCiphertext: rows stored with
+// encryption_mode="server" are no longer decrypted by the server (the bunker
+// integration is removed). GetEmail and GetThreadMessages must return the
+// original ciphertext with RequiresClientDecryption=true and a non-empty
+// EncryptedBody so the browser can open them. Body must never be empty when
+// the stored ciphertext is non-empty.
+func TestStoredServerModeRowReturnsAsCiphertext(t *testing.T) {
+	dbURL := testdb.Fresh(t)
+	logger := zap.NewNop()
+	ctx := context.Background()
+
+	db, err := storage.NewPostgres(dbURL, logger)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	me, _ := nostr.GetPublicKey(nostr.GeneratePrivateKey())
+	if _, err := db.EnsureMailbox(ctx, me); err != nil {
+		t.Fatalf("ensure mailbox: %v", err)
+	}
+	idSvc := identity.NewService(
+		staticAddressStore{&identity.UnifiedAddress{Npub: me, LocalPart: "x", Email: "x@cloistr.xyz", Verified: true}},
+		nopResolver{}, logger,
+	)
+	svc := NewService(idSvc, nil, db, logger)
+
+	const storedCiphertext = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob"
+	serverMode := string(encryption.ModeServerSide)
+
+	// Seed a row exactly as it was stored before the bunker integration was removed.
+	rawDB, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		t.Fatalf("raw open: %v", err)
+	}
+	defer func() { _ = rawDB.Close() }()
+
+	e := &storage.Email{
+		MailboxPubkey:  me,
+		FromAddress:    "sender@example.org",
+		ToAddress:      "x@cloistr.xyz",
+		Subject:        "old server-mode message",
+		Body:           storedCiphertext,
+		IsEncrypted:    true,
+		EncryptionMode: &serverMode,
+		SenderNpub:     &me,
+		Direction:      "received",
+	}
+	if err := db.CreateEmail(ctx, e); err != nil {
+		t.Fatalf("create email: %v", err)
+	}
+
+	// GetEmail must return RequiresClientDecryption=true and the exact ciphertext.
+	got, err := svc.GetEmail(ctx, me, e.ID)
+	if err != nil {
+		t.Fatalf("GetEmail: %v", err)
+	}
+	if !got.RequiresClientDecryption {
+		t.Error("GetEmail: RequiresClientDecryption should be true for server-mode row")
+	}
+	if got.EncryptedBody != storedCiphertext {
+		t.Errorf("GetEmail: EncryptedBody = %q, want %q", got.EncryptedBody, storedCiphertext)
+	}
+	if got.Body != "" {
+		t.Errorf("GetEmail: Body = %q, want empty (server cannot decrypt)", got.Body)
+	}
+
+	// GetThreadMessages must return the same.
+	if e.ThreadID == nil {
+		t.Fatal("email has no thread ID after create")
+	}
+	msgs, err := svc.GetThreadMessages(ctx, me, *e.ThreadID, false)
+	if err != nil {
+		t.Fatalf("GetThreadMessages: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("GetThreadMessages: got %d messages, want 1", len(msgs))
+	}
+	msg := msgs[0]
+	if !msg.RequiresClientDecryption {
+		t.Error("GetThreadMessages: RequiresClientDecryption should be true for server-mode row")
+	}
+	if msg.EncryptedBody != storedCiphertext {
+		t.Errorf("GetThreadMessages: EncryptedBody = %q, want %q", msg.EncryptedBody, storedCiphertext)
+	}
+	if msg.Body != "" {
+		t.Errorf("GetThreadMessages: Body = %q, want empty (server cannot decrypt)", msg.Body)
 	}
 }

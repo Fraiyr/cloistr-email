@@ -50,7 +50,6 @@ func TestSentFileThatCannotBeStoredIsSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: pub}}, zap.NewNop())
 	ids := identity.NewService(staticAddressStore{&identity.UnifiedAddress{Npub: pub, LocalPart: strings.Split(addr, "@")[0], Email: addr, Verified: true}}, nopResolver{}, zap.NewNop())
 	svc := NewService(ids, manager, f.db, zap.NewNop()).
 		WithBlossom([]blossom.Server{{URL: files.URL}}, 1).WithAttachmentSealing(newTestSealer(t), serviceKey)

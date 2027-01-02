@@ -46,8 +46,7 @@ func seedRaw(t *testing.T, store jsonStore, raw map[string]any) {
 func newRefreshHandler(t *testing.T) (*Handler, jsonStore) {
 	t.Helper()
 	store := jsonStore{newMockStore()}
-	nip46, err := auth.NewNIP46Handler("wss://relay.example.com", store, zap.NewNop())
-	require.NoError(t, err)
+	nip46 := auth.NewNIP46Handler(store, zap.NewNop())
 	return &Handler{sessions: store, auth: nip46, logger: zap.NewNop()}, store
 }
 

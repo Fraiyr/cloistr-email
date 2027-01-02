@@ -170,7 +170,7 @@ func TestNoLineHoldsPersonalContent(t *testing.T) {
 	manager := transport.NewManager(logger)
 	manager.RegisterTransport(smtpOut)
 	sk := nostr.GeneratePrivateKey()
-	enc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: pub}}, logger)
+	_ = sk // key generated for future use; no server-side encryption
 	ids := identity.NewService(staticAddressStore{&identity.UnifiedAddress{Npub: pub, LocalPart: strings.Split(addr, "@")[0], Email: addr, Verified: true}}, nopResolver{}, logger)
 	svc := NewService(ids, manager, db, logger).WithBlossom([]blossom.Server{{URL: "http://127.0.0.1:1", Priority: 0}}, 1)
 	queue := transport.NewOutboundQueue(db.DB(), logger)

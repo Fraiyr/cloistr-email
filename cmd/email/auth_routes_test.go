@@ -105,8 +105,7 @@ const internalSecret = "internal"
 func newAuthRouter(t *testing.T, signerURL string) (*mux.Router, *memStore) {
 	t.Helper()
 	store := newMemStore()
-	nip46, err := auth.NewNIP46Handler("wss://relay.example.com", store, zap.NewNop())
-	require.NoError(t, err)
+	nip46 := auth.NewNIP46Handler(store, zap.NewNop())
 	nip46.WithSignerURL(signerURL)
 	cfg := &config.Config{InternalAPISecret: internalSecret}
 	h := api.NewHandler(nil, nip46, store, cfg, zap.NewNop())

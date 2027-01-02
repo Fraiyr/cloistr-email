@@ -1,9 +1,9 @@
 package email
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -54,6 +54,10 @@ func (m *mockBlossomStore) handler() http.Handler {
 	return mux
 }
 
+// TestE2EAttachmentBlossomRoundTrip: an unencrypted-mode attachment is sealed
+// under the service KEK before upload, stored as opaque bytes on Blossom, and
+// retrieved without loss through GetAttachment. The raw blob on Blossom must
+// never be the plaintext.
 func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 	dbURL := testdb.Fresh(t)
 	logger := zap.NewNop()
@@ -74,7 +78,6 @@ func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 		t.Fatalf("pubkey: %v", err)
 	}
 
-	encSvc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: pub}}, logger)
 	idSvc := identity.NewService(
 		staticAddressStore{&identity.UnifiedAddress{Npub: pub, LocalPart: "alice", Email: "alice@cloistr.xyz", Verified: true}},
 		nopResolver{}, logger,
@@ -84,17 +87,21 @@ func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 	ts := httptest.NewServer(mock.handler())
 	defer ts.Close()
 
+	sealer := newTestSealer(t)
+	svcKey := newServiceSigner(t)
+
 	svc := NewService(idSvc, nil, db, logger).
-		WithBlossom([]blossom.Server{{URL: ts.URL, Priority: 0}}, 1)
+		WithBlossom([]blossom.Server{{URL: ts.URL, Priority: 0}}, 1).
+		WithAttachmentSealing(sealer, svcKey)
 
 	// Seed mailbox + a parent email row (attachments.email_id FK).
 	if _, err := db.EnsureMailbox(ctx, pub); err != nil {
 		t.Fatalf("ensure mailbox: %v", err)
 	}
-	serverMode := "server"
+	noneMode := string(encryption.ModeNone)
 	em := &storage.Email{
 		MailboxPubkey: pub, FromAddress: "alice@cloistr.xyz", ToAddress: "bob@example.com",
-		Subject: "with attachment", Body: "", IsEncrypted: true, EncryptionMode: &serverMode,
+		Subject: "with attachment", Body: "", IsEncrypted: false, EncryptionMode: &noneMode,
 		SenderNpub: &pub, Direction: "sent", Folder: "Sent", Status: "active",
 	}
 	if err := db.CreateEmail(ctx, em); err != nil {
@@ -104,8 +111,8 @@ func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 	// Binary attachment payload (includes non-UTF8 bytes).
 	payload := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10}
 
-	// Upload via the real service path (server-side: encrypt-at-rest + offload).
-	svc.uploadAttachments(ctx, pub, encryption.ModeServerSide, em.ID, []AttachmentInput{
+	// Upload via the real service path (unencrypted mode: sealed under KEK).
+	svc.uploadAttachments(ctx, pub, encryption.ModeNone, em.ID, []AttachmentInput{
 		{Filename: "logo.png", ContentType: "image/png", Data: payload},
 	})
 
@@ -125,49 +132,31 @@ func TestE2EAttachmentBlossomRoundTrip(t *testing.T) {
 		t.Errorf("filename = %q", att.Filename)
 	}
 
-	// 2. The blob actually landed on (mock) Blossom and is NOT the plaintext.
+	// 2. The blob on Blossom is sealed (not plaintext).
 	mock.mu.Lock()
 	blob, ok := mock.blobs[*att.BlossomSHA256]
 	mock.mu.Unlock()
 	if !ok {
 		t.Fatal("blob not found on blossom server")
 	}
-	if string(blob) == string(payload) {
+	if bytes.Equal(blob, payload) {
 		t.Fatal("PLAINTEXT LEAK: attachment stored unencrypted on Blossom")
 	}
 
-	// 3. Decrypt the blob back to the original bytes (server-side self-encrypt).
-	dec, err := encSvc.DecryptForRecipient(ctx, &encryption.DecryptionRequest{
-		Ciphertext:      string(blob),
-		RecipientPubkey: pub,
-		SenderPubkey:    pub,
-		Mode:            encryption.ModeServerSide,
-	})
-	if err != nil {
-		t.Fatalf("decrypt blob: %v", err)
-	}
-	gotBytes, err := base64.StdEncoding.DecodeString(dec.Plaintext)
-	if err != nil {
-		t.Fatalf("base64 decode: %v", err)
-	}
-	if string(gotBytes) != string(payload) {
-		t.Fatalf("attachment round-trip mismatch:\n got:  %v\n want: %v", gotBytes, payload)
-	}
-
-	// 4. Full retrieval through the public Service API (download + decrypt).
+	// 3. Full retrieval through the public Service API (download + unseal).
 	ga, err := svc.GetAttachment(ctx, pub, em.ID, att.ID)
 	if err != nil {
 		t.Fatalf("GetAttachment: %v", err)
 	}
 	if ga.RequiresClientDecryption {
-		t.Fatal("server-mode attachment should be server-decrypted")
+		t.Fatal("none-mode attachment should be unsealed by the server")
 	}
 	if ga.Filename != "logo.png" || ga.ContentType != "image/png" {
 		t.Errorf("metadata mismatch: %q / %q", ga.Filename, ga.ContentType)
 	}
-	if string(ga.Data) != string(payload) {
+	if !bytes.Equal(ga.Data, payload) {
 		t.Fatalf("GetAttachment round-trip mismatch:\n got:  %v\n want: %v", ga.Data, payload)
 	}
 
-	t.Logf("OK: %d-byte attachment encrypted (%d-byte ciphertext) -> Blossom -> GetAttachment decrypted back equal", len(payload), len(blob))
+	t.Logf("OK: %d-byte attachment sealed (%d-byte ciphertext) -> Blossom -> GetAttachment unsealed back equal", len(payload), len(blob))
 }

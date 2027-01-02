@@ -11,6 +11,7 @@ import (
 	"github.com/nbd-wtf/go-nostr/nip44"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-email/internal/encryption"
+	"go.uber.org/zap"
 )
 
 // Unencrypted mode never puts a readable file on Blossom: with a sealer the
@@ -18,7 +19,7 @@ import (
 func TestAttachmentBlob_NoneIsSealed(t *testing.T) {
 	data := []byte{0x00, 0x01, 0x02, 0xff, 'h', 'i'}
 
-	s := newServiceWithSigner(nil)
+	s := NewService(nil, nil, nil, zap.NewNop())
 	if blob, key, err := s.attachmentBlob(context.Background(), "senderpub", encryption.ModeNone, AttachmentInput{Data: data}, "row-1"); !errors.Is(err, ErrAttachmentNotSealable) || blob != nil || key != "" {
 		t.Fatalf("without a sealer: blob=%v key=%q err=%v, want ErrAttachmentNotSealable", blob, key, err)
 	}
@@ -51,7 +52,7 @@ func clientEnvelope(t *testing.T) []byte {
 
 func bareNIP44(t *testing.T) []byte {
 	t.Helper()
-	var key [32]byte
+	key := [32]byte{1}
 	ct, err := nip44.Encrypt(base64.StdEncoding.EncodeToString([]byte("file bytes")), key)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +61,7 @@ func bareNIP44(t *testing.T) []byte {
 }
 
 func TestAttachmentBlob_ClientPassThrough(t *testing.T) {
-	s := newServiceWithSigner(nil)
+	s := NewService(nil, nil, nil, zap.NewNop())
 	ciphertext := clientEnvelope(t)
 	blob, _, err := s.attachmentBlob(context.Background(), "senderpub", encryption.ModeClientSide, AttachmentInput{Data: ciphertext}, "row-1")
 	if err != nil {
@@ -75,7 +76,7 @@ func TestAttachmentBlob_ClientPassThrough(t *testing.T) {
 // client-mode send used to be uploaded to Blossom as-is (and Blossom GET is
 // unauthenticated); it must be refused instead.
 func TestAttachmentBlob_ClientRefusesPlaintext(t *testing.T) {
-	s := newServiceWithSigner(nil)
+	s := NewService(nil, nil, nil, zap.NewNop())
 	for name, data := range map[string][]byte{
 		"raw bytes":        {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a},
 		"base64 plaintext": []byte(base64.StdEncoding.EncodeToString([]byte("a plaintext file, base64'd by the browser, long enough to pass a length check on its own............"))),
@@ -108,32 +109,6 @@ func TestCheckClientAttachmentsEncrypted(t *testing.T) {
 	err := checkClientAttachmentsEncrypted([]AttachmentInput{good, bad})
 	if !errors.Is(err, ErrClientAttachmentNotEncrypted) {
 		t.Fatalf("one plaintext attachment: err = %v, want ErrClientAttachmentNotEncrypted", err)
-	}
-}
-
-func TestAttachmentBlob_ServerEncryptsBase64(t *testing.T) {
-	s := newServiceWithSigner(&fakeSigner{pubkey: "senderpub", canEnc: true})
-	data := []byte{0xde, 0xad, 0xbe, 0xef}
-	blob, _, err := s.attachmentBlob(context.Background(), "senderpub", encryption.ModeServerSide, AttachmentInput{Data: data}, "row-1")
-	if err != nil {
-		t.Fatalf("attachmentBlob: %v", err)
-	}
-	// fakeSigner.Encrypt returns "enc(<plaintext>)-><recipient>"; the plaintext
-	// fed in must be the base64 of the raw bytes (NIP-44 operates on text).
-	want := "enc(" + base64.StdEncoding.EncodeToString(data) + ")->senderpub"
-	if string(blob) != want {
-		t.Errorf("server blob = %q, want %q", blob, want)
-	}
-	if string(blob) == string(data) {
-		t.Error("server mode must not upload raw plaintext bytes")
-	}
-}
-
-func TestAttachmentBlob_ServerEncryptFailurePropagates(t *testing.T) {
-	s := newServiceWithSigner(&fakeSigner{pubkey: "senderpub", canEnc: true, failEnc: true})
-	_, _, err := s.attachmentBlob(context.Background(), "senderpub", encryption.ModeServerSide, AttachmentInput{Data: []byte("x")}, "row-1")
-	if err == nil {
-		t.Error("expected encryption failure to propagate (caller skips the attachment)")
 	}
 }
 

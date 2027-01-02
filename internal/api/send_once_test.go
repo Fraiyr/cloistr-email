@@ -207,3 +207,17 @@ func TestAMessageIsSentOnce(t *testing.T) {
 		t.Errorf("older page without an id: %d; %d sent", w.Code, tr.sent)
 	}
 }
+
+// A page from before encryption on our server was taken out may still ask for it.
+func TestServerModeIsRefusedAndNothingIsSent(t *testing.T) {
+	tr := &countingTransport{}
+	mgr := transport.NewManager(zap.NewNop())
+	mgr.RegisterTransport(tr)
+	h := NewEmailHandler(email.NewService(nil, mgr, nil, zap.NewNop()), zap.NewNop())
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/email/send", strings.NewReader(`{"to":["bob@example.org"],"subject":"s","body":"b","encryption_mode":"server"}`))
+	w := httptest.NewRecorder()
+	h.SendEmailV2(w, req.WithContext(context.WithValue(req.Context(), contextKeyUserID, trashUser)))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "SERVER_ENCRYPTION_REMOVED") || tr.sent != 0 {
+		t.Errorf("status %d %s, %d sent; want 400 SERVER_ENCRYPTION_REMOVED and nothing sent", w.Code, w.Body, tr.sent)
+	}
+}

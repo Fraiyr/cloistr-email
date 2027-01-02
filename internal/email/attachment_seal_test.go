@@ -187,7 +187,6 @@ func TestE2ESealedAttachments(t *testing.T) {
 	if _, err := db.EnsureMailbox(ctx, me); err != nil {
 		t.Fatalf("ensure mailbox: %v", err)
 	}
-	encSvc := encryption.NewEncryptionService(localSignerStore{&localNIP44Signer{sk: sk, pubkey: me}}, logger)
 	idSvc := identity.NewService(
 		staticAddressStore{&identity.UnifiedAddress{Npub: me, LocalPart: "alice", Email: "alice@cloistr.xyz", Verified: true}},
 		nopResolver{}, logger,

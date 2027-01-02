@@ -505,10 +505,7 @@ func TestClientSideAuth(t *testing.T) {
 		t.Parallel()
 
 		store := newMockStore()
-		nip46, err := auth.NewNIP46Handler("wss://relay.example.com", store, logger)
-		if err != nil {
-			t.Skipf("cannot construct NIP46Handler without external relay: %v", err)
-		}
+		nip46 := auth.NewNIP46Handler(store, logger)
 		h := &Handler{sessions: store, auth: nip46, logger: logger}
 
 		// seedSession plants a ready-to-use session in the shared store.

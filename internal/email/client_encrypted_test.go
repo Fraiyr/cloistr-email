@@ -89,27 +89,9 @@ func TestFalseEncryptionClaimsAreShownAsText(t *testing.T) {
 	}
 }
 
-// refusingSigner fails the test if the server asks it to decrypt.
-type refusingSigner struct {
-	*localNIP44Signer
-	t *testing.T
-}
-
-func (s refusingSigner) CanDecrypt() bool { return true }
-func (s refusingSigner) Decrypt(context.Context, string, string) (string, error) {
-	s.t.Error("the server tried to decrypt client-encrypted mail")
-	return "", nil
-}
-
-type refusingStore struct{ s refusingSigner }
-
-func (r refusingStore) GetSigner(context.Context, string) (encryption.Signer, error) {
-	return r.s, nil
-}
-func (refusingStore) SetSignerType(context.Context, string, encryption.SignerType) error { return nil }
-
 // Received by the real receiver, opened through the real service: new mail, and
-// mail stored as plain text before this was recognised.
+// mail stored as plain text before this was recognised. The server must leave
+// client-encrypted mail for the browser; RequiresClientDecryption must be true.
 func TestE2EEncryptedMailIsLeftToTheBrowser(t *testing.T) {
 	f := newInboundFixture(t)
 	pk, addr := f.user(t)
@@ -123,7 +105,6 @@ func TestE2EEncryptedMailIsLeftToTheBrowser(t *testing.T) {
 	sealer, svcKey := newTestSealer(t), newServiceSigner(t)
 	f.proc.SetAttachmentUploader(NewBlossomAttachmentUploader(svcKey, sealer, servers, 1, zap.NewNop()))
 	idSvc := identity.NewService(staticAddressStore{&identity.UnifiedAddress{Npub: pk, LocalPart: "x", Email: addr, Verified: true}}, nopResolver{}, zap.NewNop())
-	encSvc := encryption.NewEncryptionService(refusingStore{refusingSigner{&localNIP44Signer{pubkey: pk}, t}}, zap.NewNop())
 	svc := NewService(idSvc, nil, f.db, zap.NewNop()).WithBlossom(servers, 1).WithAttachmentSealing(sealer, svcKey)
 
 	file := string(clientEnvelope(t))

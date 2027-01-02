@@ -84,92 +84,6 @@ func (m *MockSessionStore) ConsumeNIP46Challenge(ctx context.Context, challengeI
 	return challenge, nil
 }
 
-// TestParseBunkerURL tests parsing of bunker:// URLs
-func TestParseBunkerURL(t *testing.T) {
-	tests := []struct {
-		name        string
-		bunkerURL   string
-		wantPubkey  string
-		wantRelay   string
-		wantSecret  string
-		expectError bool
-		errorMsg    string
-	}{
-		{
-			name:        "valid bunker URL with relay and secret",
-			bunkerURL:   "bunker://1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef?relay=wss://relay.example.com&secret=mysecret123",
-			wantPubkey:  "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-			wantRelay:   "wss://relay.example.com",
-			wantSecret:  "mysecret123",
-			expectError: false,
-		},
-		{
-			name:        "valid bunker URL without secret",
-			bunkerURL:   "bunker://abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789?relay=wss://relay.test.com",
-			wantPubkey:  "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-			wantRelay:   "wss://relay.test.com",
-			wantSecret:  "",
-			expectError: false,
-		},
-		{
-			name:        "invalid URL missing bunker:// prefix",
-			bunkerURL:   "https://1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef?relay=wss://relay.example.com",
-			expectError: true,
-			errorMsg:    "must start with bunker://",
-		},
-		{
-			name:        "invalid URL missing query parameters",
-			bunkerURL:   "bunker://1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-			expectError: true,
-			errorMsg:    "missing query parameters",
-		},
-		{
-			name:        "invalid URL missing relay parameter",
-			bunkerURL:   "bunker://1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef?secret=test",
-			expectError: true,
-			errorMsg:    "missing relay parameter",
-		},
-		{
-			name:        "invalid pubkey length too short",
-			bunkerURL:   "bunker://shortpubkey?relay=wss://relay.example.com",
-			expectError: true,
-			errorMsg:    "must be 64 hex characters",
-		},
-		{
-			name:        "invalid pubkey length too long",
-			bunkerURL:   "bunker://1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef12345?relay=wss://relay.example.com",
-			expectError: true,
-			errorMsg:    "must be 64 hex characters",
-		},
-		{
-			name:        "empty bunker URL",
-			bunkerURL:   "",
-			expectError: true,
-			errorMsg:    "must start with bunker://",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := auth.ParseBunkerURL(tt.bunkerURL)
-
-			if tt.expectError {
-				assert.Error(t, err)
-				if tt.errorMsg != "" {
-					assert.Contains(t, err.Error(), tt.errorMsg)
-				}
-				assert.Nil(t, result)
-			} else {
-				assert.NoError(t, err)
-				require.NotNil(t, result)
-				assert.Equal(t, tt.wantPubkey, result.BunkerPubkey)
-				assert.Equal(t, tt.wantRelay, result.RelayURL)
-				assert.Equal(t, tt.wantSecret, result.Secret)
-			}
-		})
-	}
-}
-
 // TestValidateSession tests session validation
 func TestValidateSession(t *testing.T) {
 	logger, err := zap.NewDevelopment()
@@ -178,12 +92,7 @@ func TestValidateSession(t *testing.T) {
 
 	sessionStore := NewMockSessionStore()
 
-	handler, err := auth.NewNIP46Handler(
-		"wss://relay.example.com",
-		sessionStore,
-		logger,
-	)
-	require.NoError(t, err)
+	handler := auth.NewNIP46Handler(sessionStore, logger)
 
 	ctx := context.Background()
 
@@ -278,12 +187,7 @@ func TestLogout(t *testing.T) {
 
 	sessionStore := NewMockSessionStore()
 
-	handler, err := auth.NewNIP46Handler(
-		"wss://relay.example.com",
-		sessionStore,
-		logger,
-	)
-	require.NoError(t, err)
+	handler := auth.NewNIP46Handler(sessionStore, logger)
 
 	ctx := context.Background()
 
